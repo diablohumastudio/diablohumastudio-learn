@@ -52,6 +52,7 @@ Every route is built from the constants and helpers in `src/data/learn.ts` (`COU
 
 - The site auto-deploys from `main` on Vercel (project `diablohumastudio-learn`), but `vercel.json` skips the build unless the pushed commit's message contains `[deploy]`. Deployments are per push, so the marker goes on the last commit of the batch (e.g. `feat(Slides): ... [deploy]`). Pushes without it cost nothing on Vercel.
 - The Firebase keys live in the Vercel project's environment variables and in the git-ignored `.env.local` (see [docs/practice.md](docs/practice.md) and [docs/exam.md](docs/exam.md)). `firebase/firestore.rules` is published by pasting it into the Firebase console.
+- The images of the deliverables live in the public Vercel Blob store `diablohumastudio-learn-images`, connected to the project by OIDC in Production, Preview and Development. Uploading from this computer (`npm run dev`, the scripts) needs the folder linked with `vercel link` and `BLOB_STORE_ID` and `VERCEL_OIDC_TOKEN` in `.env.local`; setup in [docs/deliverables.md](docs/deliverables.md).
 
 ## Pending tasks
 
