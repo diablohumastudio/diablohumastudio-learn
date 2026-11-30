@@ -290,7 +290,7 @@ function AnswerList({ label, items, minimum, withLevels = false, onChange }: Ans
 /** What the form is for: it decides the validation, the fields shown and what its button does. */
 export type QuestionFormMode =
   /** A teacher creating or editing a question of the bank; `bank` gives a new one its id. */
-  | { kind: 'bank'; bank: readonly PracticeQuestion[]; onSaved: () => void }
+  | { kind: 'bank'; bank: readonly PracticeQuestion[]; onSaved: (saved: PracticeQuestion) => void }
   /** Editing a question of an import that is still under review: the button hands the result
       back instead of writing it to the bank. */
   | { kind: 'import'; onEdited: (value: QuestionContent) => void }
@@ -396,16 +396,17 @@ export function QuestionForm({ mode, editing, onBack }: QuestionFormProps) {
     return editing ? { ...value, ...authorshipOf(editing) } : value;
   }
 
-  function saveToBank(bank: readonly PracticeQuestion[], onSaved: () => void) {
+  function saveToBank(bank: readonly PracticeQuestion[], onSaved: (saved: PracticeQuestion) => void) {
     const validation = validateDraft(draft, t);
     if (validation.ok === false) {
       setMessage(validation.message);
       return;
     }
     const id = editing ? editing.id : nextQuestionId(bank, validation.value.topic, examOnly);
+    const saved: PracticeQuestion = { id, ...withKeptAuthorship(validation.value), examOnly };
     void runWrite(async () => {
-      await saveQuestions([{ id, ...withKeptAuthorship(validation.value), examOnly }]);
-      onSaved();
+      await saveQuestions([saved]);
+      onSaved(saved);
     }, t.notAuthorized);
   }
 

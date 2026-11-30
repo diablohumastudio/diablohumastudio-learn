@@ -164,6 +164,13 @@
   gap: 8px 16px;
 }
 
+/* The two ways to add a question: write one, or take one from the bank. */
+.addButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
 .add {
   composes: btnGhost from '../learn/ui.module.css';
   align-self: flex-start;

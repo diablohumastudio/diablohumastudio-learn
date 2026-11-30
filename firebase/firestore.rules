@@ -148,18 +148,38 @@ service cloud.firestore {
       }
     }
 
-    // Deliverables (docs/deliverables.md): homeworks and exams handed in as text written on the
-    // platform or as a link. Teachers manage them from the browser; the students it is for read
-    // it once opened and write their own submission, which the server stamps.
+    // Deliverables (docs/deliverables.md): homeworks and exams handed in as answers given on the
+    // platform (written, or picked among options) or as a link. Teachers manage them from the
+    // browser; the students it is for read it once opened and write their own submission, which
+    // the server stamps.
     function canSubmit(deliverableId) {
       return get(/databases/$(database)/documents/deliverables/$(deliverableId)).data.status == 'opened'
         && isAssignedTo(get(/databases/$(database)/documents/deliverables/$(deliverableId)).data);
+    }
+
+    // The key of a deliverable's multiple choice questions is released to a student the
+    // deliverable is for once its clock is over and a teacher has saved that student's review:
+    // reviewing somebody early gives nothing away to the ones still answering.
+    function canSeeAnswerKey(deliverableId) {
+      let deliverable = get(/databases/$(database)/documents/deliverables/$(deliverableId)).data;
+      return deliverable.status == 'opened'
+        && deliverable.closesAt <= request.time
+        && isAssignedTo(deliverable)
+        && exists(/databases/$(database)/documents/deliverables/$(deliverableId)/reviews/$(request.auth.uid));
     }
 
     match /deliverables/{deliverableId} {
       // A student's list queries filter by course, status and assignment, so all can be checked here.
       allow read: if isTeacher() || (resource.data.status == 'opened' && isAssignedTo(resource.data));
       allow write: if isTeacher();
+
+      // The correct option of each multiple choice question. It lives apart because every student
+      // the deliverable is for reads the deliverable itself. A teacher's browser writes it when it
+      // opens the deliverable, and reads it to review.
+      match /private/{document} {
+        allow read: if isTeacher() || canSeeAnswerKey(deliverableId);
+        allow write: if isTeacher();
+      }
 
       // What the student handed in. `savedAt` must be the server's clock, so a save after the
       // close shows as late however the device clock was set; `firstSavedAt` never changes.

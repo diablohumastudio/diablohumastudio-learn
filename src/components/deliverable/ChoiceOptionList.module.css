@@ -1,0 +1,57 @@
+.options {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: calc(16px + var(--text-delta, 0px));
+  line-height: 1.4;
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+
+.optionPickable {
+  cursor: pointer;
+}
+
+.optionChosen {
+  border-color: var(--amber);
+  background: rgba(242, 163, 60, 0.12);
+}
+
+.optionCorrect {
+  border-color: var(--teal);
+  background: rgba(99, 182, 164, 0.12);
+}
+
+.optionWrong {
+  border-color: var(--red);
+  background: rgba(212, 104, 95, 0.12);
+}
+
+.optionText {
+  flex: 1;
+}
+
+.tags {
+  display: flex;
+  gap: 8px;
+  flex: none;
+}
+
+.tag {
+  composes: mono from '../learn/ui.module.css';
+  color: var(--ink);
+  text-transform: uppercase;
+  font-size: calc(10px + var(--text-delta, 0px));
+}

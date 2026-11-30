@@ -17,10 +17,12 @@ import {
 import type { DocumentData, Unsubscribe } from 'firebase/firestore';
 import { assignmentOf, storedAssignment } from '../../data/course/assignment';
 import {
+  ANSWER_KEY_DOC_ID,
   DEFAULT_DURATION_MINUTES,
   DEFAULT_MAX_SCORE,
   DEFAULT_QUESTION_POINTS,
   DELIVERABLES_COLLECTION,
+  PRIVATE_SUBCOLLECTION,
   REVIEWS_SUBCOLLECTION,
   SUBMISSIONS_SUBCOLLECTION,
   emptyTypingSignals,
@@ -30,6 +32,8 @@ import {
   roundScore,
 } from '../../data/deliverable/types';
 import type {
+  AnswerKey,
+  ChoiceOption,
   Deliverable,
   DeliverableQuestion,
   DeliverableSettings,
@@ -38,15 +42,19 @@ import type {
   Review,
   Submission,
   SubmissionAnswers,
+  SubmissionChoices,
   TypingJump,
   TypingSample,
   TypingSignals,
 } from '../../data/deliverable/types';
+import type { Dictionary } from '../../i18n/useT';
 import { getFirestoreDb } from '../../lib/firebase';
 import { subscribeAssignedTo } from '../course/assignedQuery';
 
 /* Firestore layout (rules in firebase/firestore.rules, model in docs/deliverables.md):
    deliverables/{id}                   settings, status, openedAt, closesAt; teachers write it all
+   deliverables/{id}/private/answerKey the correct option of each choice question; teachers write it,
+                                       and a student reads it once the deliverable is over and reviewed
    deliverables/{id}/submissions/{uid} what the student saved, stamped by the server; the owner writes
    deliverables/{id}/reviews/{uid}     score and comment, written by a teacher, read by the owner */
 
@@ -58,21 +66,53 @@ function isPoints(value: unknown): value is number {
   return typeof value === 'number' && value > 0;
 }
 
+function toLocalizedText(value: unknown): Dictionary<string> {
+  const stored: DocumentData = typeof value === 'object' && value !== null ? value : {};
+  return { en: typeof stored.en === 'string' ? stored.en : '', es: typeof stored.es === 'string' ? stored.es : '' };
+}
+
+function toChoiceOptions(value: unknown): ChoiceOption[] {
+  const stored: unknown[] = Array.isArray(value) ? value : [];
+  return stored
+    .filter((option): option is DocumentData => typeof option === 'object' && option !== null && typeof (option as DocumentData).id === 'string')
+    .map((option) => ({ id: option.id, text: toLocalizedText(option.text) }));
+}
+
+/** A question saved before the types existed has a text and no type: it is a written one. */
+function isStoredQuestion(question: DocumentData): boolean {
+  if (typeof question.id !== 'string') return false;
+  return question.type === 'choice' ? typeof question.bankQuestionId === 'string' : typeof question.text === 'string';
+}
+
 /** Questions saved before they had points share the deliverable's maximum evenly, so an old
     review still reads against the same total. */
 function toQuestions(value: unknown, storedMaxScore: number): DeliverableQuestion[] {
   const stored: unknown[] = Array.isArray(value) ? value : [];
   const valid = stored
     .filter((question): question is DocumentData => typeof question === 'object' && question !== null)
-    .filter((question) => typeof question.id === 'string' && typeof question.text === 'string');
+    .filter(isStoredQuestion);
   const hasPoints = valid.some((question) => isPoints(question.points));
   const legacyPoints = valid.length > 0 ? roundScore(storedMaxScore / valid.length) : DEFAULT_QUESTION_POINTS;
-  return valid.map((question) => ({
-    id: question.id,
-    text: question.text,
-    maxChars: typeof question.maxChars === 'number' && question.maxChars > 0 ? question.maxChars : null,
-    points: isPoints(question.points) ? question.points : hasPoints ? DEFAULT_QUESTION_POINTS : legacyPoints,
-  }));
+  return valid.map((question) => {
+    const points: number = isPoints(question.points) ? question.points : hasPoints ? DEFAULT_QUESTION_POINTS : legacyPoints;
+    if (question.type === 'choice') {
+      return {
+        id: question.id,
+        type: 'choice',
+        points,
+        bankQuestionId: question.bankQuestionId,
+        prompt: toLocalizedText(question.prompt),
+        options: toChoiceOptions(question.options),
+      };
+    }
+    return {
+      id: question.id,
+      type: 'written',
+      points,
+      text: question.text,
+      maxChars: typeof question.maxChars === 'number' && question.maxChars > 0 ? question.maxChars : null,
+    };
+  });
 }
 
 function toDeliverable(id: string, data: DocumentData): Deliverable {
@@ -99,13 +139,14 @@ function toDeliverable(id: string, data: DocumentData): Deliverable {
   };
 }
 
-function toAnswers(value: unknown): SubmissionAnswers {
+/** A stored map of question id → text, keeping only the entries that are text. */
+function toTextByQuestion(value: unknown): Record<string, string> {
   if (typeof value !== 'object' || value === null) return {};
-  const answers: SubmissionAnswers = {};
-  for (const [questionId, answer] of Object.entries(value)) {
-    if (typeof answer === 'string') answers[questionId] = answer;
+  const textByQuestion: Record<string, string> = {};
+  for (const [questionId, text] of Object.entries(value)) {
+    if (typeof text === 'string') textByQuestion[questionId] = text;
   }
-  return answers;
+  return textByQuestion;
 }
 
 function toJumps(value: unknown): TypingJump[] {
@@ -147,7 +188,8 @@ function toSubmission(uid: string, data: DocumentData): Submission {
     uid,
     displayName: data.displayName ?? '',
     email: data.email ?? '',
-    answers: toAnswers(data.answers),
+    answers: toTextByQuestion(data.answers),
+    choices: toTextByQuestion(data.choices),
     url: typeof data.url === 'string' ? data.url : '',
     typing: toTypingSignals(data.typing),
     firstSavedAtMs: millisOf(data.firstSavedAt),
@@ -200,6 +242,10 @@ function submissionRef(deliverableId: string, uid: string) {
 
 function reviewRef(deliverableId: string, uid: string) {
   return doc(deliverableRef(deliverableId), REVIEWS_SUBCOLLECTION, uid);
+}
+
+function answerKeyRef(deliverableId: string) {
+  return doc(deliverableRef(deliverableId), PRIVATE_SUBCOLLECTION, ANSWER_KEY_DOC_ID);
 }
 
 /** Firestore refuses `undefined` and a `deadline` of null is a value; the form always sends every field. */
@@ -281,32 +327,55 @@ export function isPermissionDenied(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'permission-denied';
 }
 
-/** The deliverable with every submission and review under it: nothing of it is left behind. The
-    students' documents go first, in one batch, and the deliverable itself only once the server
-    accepted them: the SDK applies a write locally before the server answers, so deleting the
-    document first would make it vanish from every list and come back if the rules refused the
-    rest. The rules let a teacher delete a submission for this alone. */
-export async function deleteDeliverable(deliverableId: string): Promise<void> {
+/** The deliverable with every submission, every review and the answer key under it: nothing of it
+    is left behind. What hangs under it goes first, in one batch, and the deliverable itself only
+    once the server accepted that: the SDK applies a write locally before the server answers, so
+    deleting the document first would make it vanish from every list and come back if the rules
+    refused the rest. The rules let a teacher delete a submission for this alone. A deliverable
+    without choice questions never had a key, and is deleted without touching that path, so it
+    does not depend on the rules that name it being published. */
+export async function deleteDeliverable(deliverableId: string, hasAnswerKey: boolean): Promise<void> {
   const [submissions, reviews] = await Promise.all([
     getDocs(collection(deliverableRef(deliverableId), SUBMISSIONS_SUBCOLLECTION)),
     getDocs(collection(deliverableRef(deliverableId), REVIEWS_SUBCOLLECTION)),
   ]);
-  const students = [...submissions.docs, ...reviews.docs];
-  if (students.length > 0) {
-    const batch = writeBatch(getFirestoreDb());
-    for (const item of students) batch.delete(item.ref);
-    await batch.commit();
-  }
+  const batch = writeBatch(getFirestoreDb());
+  for (const item of [...submissions.docs, ...reviews.docs]) batch.delete(item.ref);
+  if (hasAnswerKey) batch.delete(answerKeyRef(deliverableId));
+  await batch.commit();
   await deleteDoc(deliverableRef(deliverableId));
 }
 
-/** Opens for every student at once; `closesAtMs` is the teacher's clock, which the rules then enforce. */
-export async function openDeliverable(deliverableId: string, closesAtMs: number): Promise<void> {
-  await updateDoc(deliverableRef(deliverableId), {
+/** Opens for every student at once, with the settings as they are on screen and the key of the
+    choice questions, if it has any, in one write: an opened deliverable never lacks its key.
+    `closesAtMs` is the teacher's clock, which the rules then enforce. */
+export async function openDeliverable(
+  deliverableId: string,
+  settings: DeliverableSettings,
+  answerKey: AnswerKey,
+  closesAtMs: number
+): Promise<void> {
+  const batch = writeBatch(getFirestoreDb());
+  batch.update(deliverableRef(deliverableId), {
+    ...toStoredSettings(settings),
     status: 'opened',
     openedAt: serverTimestamp(),
     closesAt: Timestamp.fromMillis(closesAtMs),
   });
+  if (Object.keys(answerKey).length > 0) batch.set(answerKeyRef(deliverableId), { correctOptionIds: answerKey });
+  await batch.commit();
+}
+
+/** The correct option of each choice question, or null when there is none to read: the rules
+    refuse it to a student until the deliverable is over and their review exists. */
+export async function fetchAnswerKey(deliverableId: string): Promise<AnswerKey | null> {
+  try {
+    const snapshot = await getDoc(answerKeyRef(deliverableId));
+    return snapshot.exists() ? toTextByQuestion(snapshot.data().correctOptionIds) : null;
+  } catch (error) {
+    if (isPermissionDenied(error)) return null;
+    throw error;
+  }
 }
 
 export async function closeDeliverableNow(deliverableId: string): Promise<void> {
@@ -369,6 +438,7 @@ export type SubmissionPayload = {
   displayName: string;
   email: string;
   answers: SubmissionAnswers;
+  choices: SubmissionChoices;
   url: string;
   typing: TypingSignals | null;
 };

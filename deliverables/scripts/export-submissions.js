@@ -9,18 +9,20 @@
    Por defecto escribe en deliverables/exports/<fecha>_<título>/ (carpeta ignorada por git: trae datos
    de estudiantes). Para guardar fuera del repo, por ejemplo en Estudiantes/<periodo>/Actividades/,
    pasa --out. Escribe:
-     entrega.md             título, tipo, cierre, guía, instrucciones y preguntas
+     entrega.md             título, tipo, cierre, guía, instrucciones y preguntas; las de opción
+                            múltiple, con sus opciones y la correcta marcada
      <estudiante>.md        un archivo por estudiante: respuestas o enlace, hora de guardado, retraso
                             y señales de escritura (solo las de texto)
      reviews.json           plantilla con un objeto por estudiante que lee import-reviews.js: en las
                             entregas de texto, una lista `answers` con nota y comentario por pregunta
+                            (las de opción múltiple sin revisar llegan con su nota ya calculada)
                             (la total se suma); en las de enlace, `score` y `comment`
    Con --clone, en las entregas de tipo repo clona cada enlace (sin descargar LFS) en repos/<estudiante>/
    y guarda commits.md con el historial y los diffs de los archivos de texto por commit. */
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { maxScoreOf, questionsOf } = require('./scoring');
+const { choiceScore, maxScoreOf, questionsOf } = require('./scoring');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const projectRequire = require('module').createRequire(path.join(repoRoot, 'package.json'));
@@ -71,7 +73,18 @@ function elapsed(totalSeconds) {
   return `${String(minutes).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-function deliverableMarkdown(deliverable) {
+/* Las opciones de una pregunta de opción múltiple, en el orden guardado (cada estudiante las vio en
+   un orden propio), con la que marcó el estudiante, si se pasa, y la correcta. */
+function optionLines(question, answerKey, chosenOptionId) {
+  return question.options.map((option) => {
+    const marks = [];
+    if (option.id === chosenOptionId) marks.push('marcada');
+    if (option.id === answerKey[question.id]) marks.push('correcta');
+    return `- ${option.text}${marks.length > 0 ? ` **(${marks.join(', ')})**` : ''}`;
+  });
+}
+
+function deliverableMarkdown(deliverable, answerKey) {
   const lines = [`# ${deliverable.title}`, ''];
   lines.push(`- Id: ${deliverableId}`);
   lines.push(`- Curso: ${deliverable.courseSlug}`);
@@ -83,7 +96,9 @@ function deliverableMarkdown(deliverable) {
     lines.push('', '## Preguntas', '');
     questionsOf(deliverable).forEach((question, index) => {
       const limit = question.maxChars ? ` · máx. ${question.maxChars} caracteres` : '';
-      lines.push(`${index + 1}. ${question.text} (${question.points} pts${limit})`);
+      const origin = question.type === 'choice' ? ` · opción múltiple, pregunta ${question.bankQuestionId} del banco` : '';
+      lines.push(`${index + 1}. ${question.text} (${question.points} pts${limit}${origin})`);
+      if (question.type === 'choice') lines.push(...optionLines(question, answerKey, undefined).map((line) => `   ${line}`));
     });
   }
   return lines.join('\n') + '\n';
@@ -103,7 +118,7 @@ function signalsMarkdown(typing, questions) {
   return lines;
 }
 
-function submissionMarkdown(deliverable, submission) {
+function submissionMarkdown(deliverable, submission, answerKey) {
   const name = submission.displayName || submission.email || submission.uid;
   const savedAtMs = millis(submission.savedAt);
   const closesAtMs = millis(deliverable.closesAt);
@@ -114,8 +129,15 @@ function submissionMarkdown(deliverable, submission) {
   const questions = questionsOf(deliverable);
   if (deliverable.kind === 'text') {
     questions.forEach((question, index) => {
+      lines.push('', `## ${index + 1}. ${question.text}`, '');
+      if (question.type === 'choice') {
+        const chosenOptionId = (submission.choices || {})[question.id];
+        if (chosenOptionId === undefined) lines.push('_No marcó ninguna opción_', '');
+        lines.push(...optionLines(question, answerKey, chosenOptionId));
+        return;
+      }
       const answer = (submission.answers || {})[question.id] || '';
-      lines.push('', `## ${index + 1}. ${question.text}`, '', answer.trim() === '' ? '_Sin respuesta_' : answer);
+      lines.push(answer.trim() === '' ? '_Sin respuesta_' : answer);
     });
     lines.push(...signalsMarkdown(submission.typing, questions));
   } else {
@@ -126,8 +148,8 @@ function submissionMarkdown(deliverable, submission) {
 
 /* Un objeto de reviews.json por estudiante, con lo ya revisado si lo hay. En las entregas de texto
    trae una respuesta por pregunta para poner nota y comentario a cada una; la nota total la suma
-   import-reviews.js. */
-function reviewTemplate(deliverable, submission, review) {
+   import-reviews.js. Una de opción múltiple que nadie ha revisado trae la nota que le da la clave. */
+function reviewTemplate(deliverable, submission, review, answerKey) {
   const entry = {
     uid: submission.uid,
     displayName: submission.displayName || '',
@@ -138,11 +160,13 @@ function reviewTemplate(deliverable, submission, review) {
   if (deliverable.kind === 'text') {
     const scores = review.scores || {};
     const comments = review.comments || {};
+    const unreviewedScore = (question) =>
+      question.type === 'choice' ? choiceScore(question, (submission.choices || {})[question.id], answerKey) : null;
     entry.answers = questionsOf(deliverable).map((question) => ({
       questionId: question.id,
       question: question.text,
       points: question.points,
-      score: typeof scores[question.id] === 'number' ? scores[question.id] : null,
+      score: typeof scores[question.id] === 'number' ? scores[question.id] : unreviewedScore(question),
       comment: comments[question.id] || '',
     }));
   }
@@ -184,13 +208,15 @@ function commitsMarkdown(repoDir, repoUrl, branch) {
     process.exit(1);
   }
   const deliverable = deliverableSnapshot.data();
+  const answerKeySnapshot = await deliverableSnapshot.ref.collection('private').doc('answerKey').get();
+  const answerKey = (answerKeySnapshot.exists && answerKeySnapshot.data().correctOptionIds) || {};
   const submissionsSnapshot = await db.collection('deliverables').doc(deliverableId).collection('submissions').get();
   const reviewsSnapshot = await db.collection('deliverables').doc(deliverableId).collection('reviews').get();
   const reviews = new Map(reviewsSnapshot.docs.map((doc) => [doc.id, doc.data()]));
   const today = new Date().toISOString().slice(0, 10);
   const outDir = path.resolve(outArg || path.join(repoRoot, 'deliverables', 'exports', `${today}_${slug(deliverable.title)}`));
   fs.mkdirSync(outDir, { recursive: true });
-  fs.writeFileSync(path.join(outDir, 'entrega.md'), deliverableMarkdown(deliverable));
+  fs.writeFileSync(path.join(outDir, 'entrega.md'), deliverableMarkdown(deliverable, answerKey));
 
   const template = [];
   const usedNames = new Set();
@@ -199,8 +225,8 @@ function commitsMarkdown(repoDir, repoUrl, branch) {
     let fileName = slug(submission.displayName || submission.email || submission.uid);
     while (usedNames.has(fileName)) fileName += '_';
     usedNames.add(fileName);
-    fs.writeFileSync(path.join(outDir, `${fileName}.md`), submissionMarkdown(deliverable, submission));
-    template.push(reviewTemplate(deliverable, submission, reviews.get(doc.id) || {}));
+    fs.writeFileSync(path.join(outDir, `${fileName}.md`), submissionMarkdown(deliverable, submission, answerKey));
+    template.push(reviewTemplate(deliverable, submission, reviews.get(doc.id) || {}, answerKey));
     if (clone && deliverable.kind === 'repo' && submission.url) {
       const repoDir = path.join(outDir, 'repos', fileName);
       try {

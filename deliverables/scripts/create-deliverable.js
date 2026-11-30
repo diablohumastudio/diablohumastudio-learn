@@ -18,8 +18,10 @@
                                              ![descripción](ruta/figura.svg), con la ruta relativa a
                                              este JSON, sube esa imagen y deja en su lugar su dirección
        "questions": [                        solo kind text; cada una recibe su id al crearse
-         { "text": "¿…?", "points": 1.5, "maxChars": null }
-       ],
+         { "text": "¿…?", "points": 1.5, "maxChars": null },     escrita
+         { "bankQuestionId": "x-wu-001", "points": 1 }           de opción múltiple: una pregunta activa
+       ],                                    del banco, de práctica o solo de examen; sus cuatro opciones
+                                             se sacan del banco al abrir la entrega
        "maxScore": 10,                       solo kinds de enlace; en texto es la suma de los puntos
        "durationMinutes": 30,                rol exam: minutos desde que se abre
        "deadline": "2026-11-15T23:59",       rol homework: cierre en hora local, o null
@@ -92,16 +94,41 @@ function questionsOf(input) {
   const stored = Array.isArray(input.questions) ? input.questions : [];
   if (stored.length === 0) fail('Una entrega de texto necesita al menos una pregunta.');
   return stored.map((question, index) => {
-    const text = textOf(question && question.text);
-    if (text === '') fail(`La pregunta ${index + 1} no tiene texto.`);
-    const points = question.points === undefined ? DEFAULT_QUESTION_POINTS : question.points;
+    const points = !question || question.points === undefined ? DEFAULT_QUESTION_POINTS : question.points;
     if (!isPositive(points)) fail(`La pregunta ${index + 1} necesita puntos mayores que cero.`);
+    const bankQuestionId = textOf(question && question.bankQuestionId);
+    // El enunciado de una de opción múltiple es el del banco: se copia al crear la entrega.
+    if (bankQuestionId !== '') {
+      return { id: newQuestionId(), type: 'choice', points, bankQuestionId, prompt: { en: '', es: '' }, options: [] };
+    }
+    const text = textOf(question && question.text);
+    if (text === '') fail(`La pregunta ${index + 1} no tiene texto ni bankQuestionId.`);
     const maxChars = question.maxChars === undefined || question.maxChars === null ? null : question.maxChars;
     if (maxChars !== null && !(Number.isInteger(maxChars) && maxChars > 0)) {
       fail(`El límite de caracteres de la pregunta ${index + 1} debe ser un entero mayor que cero, o null.`);
     }
-    return { id: newQuestionId(), text, maxChars, points };
+    return { id: newQuestionId(), type: 'written', text, maxChars, points };
   });
+}
+
+/* La pregunta del banco con ese id, esté en el de práctica o en el de solo examen; null si no existe. */
+async function bankQuestionOf(db, bankQuestionId) {
+  for (const collectionName of ['examQuestions', 'questions']) {
+    const snapshot = await db.collection(collectionName).doc(bankQuestionId).get();
+    if (snapshot.exists) return snapshot.data();
+  }
+  return null;
+}
+
+/* Pone en cada pregunta de opción múltiple el enunciado que el banco tiene ahora: es lo que el
+   formulario muestra del borrador. Las opciones siguen vacías hasta que el docente abre la entrega. */
+async function fillBankPrompts(db, questions) {
+  for (const question of questions.filter((candidate) => candidate.type === 'choice')) {
+    const bankQuestion = await bankQuestionOf(db, question.bankQuestionId);
+    if (!bankQuestion || bankQuestion.retired) fail(`La pregunta ${question.bankQuestionId} no está activa en el banco.`);
+    const prompt = bankQuestion.prompt || {};
+    question.prompt = { en: textOf(prompt.en), es: textOf(prompt.es) };
+  }
 }
 
 /* Las líneas de imagen del texto cuya dirección es un archivo de este equipo: las que ya apuntan a
@@ -216,7 +243,10 @@ function documentOf(input) {
   const document = documentOf(input);
   const localImages = localImagesOf(document.instructions, path.dirname(path.resolve(jsonPath)));
   console.log(`${document.role === 'exam' ? 'Lección' : 'Deber'} de entrega «${document.title}» · ${document.courseSlug} · ${document.kind}`);
-  document.questions.forEach((question, index) => console.log(`  ${index + 1}. (${question.points} pts) ${question.text}`));
+  document.questions.forEach((question, index) => {
+    const shown = question.type === 'choice' ? `[opción múltiple · pregunta ${question.bankQuestionId} del banco]` : question.text;
+    console.log(`  ${index + 1}. (${question.points} pts) ${shown}`);
+  });
   console.log(`  Nota máxima ${document.maxScore}${document.role === 'exam' ? ` · ${document.durationMinutes} minutos` : ''}`);
   localImages.forEach((localImage) => console.log(`  Imagen por subir: ${localImage.filePath}`));
   if (dryRun) {
@@ -226,6 +256,7 @@ function documentOf(input) {
   document.instructions = await withUploadedImages(document.instructions, localImages);
   const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT.replace(/\r?\n/g, '\\n'));
   const db = getFirestore(initializeApp({ credential: cert(serviceAccount) }));
+  await fillBankPrompts(db, document.questions);
   const created = await db.collection('deliverables').add(document);
   console.log(`Borrador creado: deliverables/${created.id} → /teacher/deliverable/${created.id}`);
   process.exit(0);

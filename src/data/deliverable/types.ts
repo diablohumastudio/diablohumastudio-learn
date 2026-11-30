@@ -1,3 +1,4 @@
+import type { Dictionary } from '../../i18n/useT';
 import { isAssignedTo } from '../course/assignment';
 import { SUBMIT_GRACE_MS } from '../exam/types';
 
@@ -9,6 +10,9 @@ import { SUBMIT_GRACE_MS } from '../exam/types';
 export const DELIVERABLES_COLLECTION: string = 'deliverables';
 export const SUBMISSIONS_SUBCOLLECTION: string = 'submissions';
 export const REVIEWS_SUBCOLLECTION: string = 'reviews';
+/** What a student must not read while the deliverable runs: the rules keep it for teachers. */
+export const PRIVATE_SUBCOLLECTION: string = 'private';
+export const ANSWER_KEY_DOC_ID: string = 'answerKey';
 
 /** Where a deliverable is listed and graded: with the specific homeworks or with the exams. */
 export const DELIVERABLE_ROLES = ['homework', 'exam'] as const;
@@ -48,15 +52,45 @@ const REPO_HOSTS: readonly string[] = ['gitlab.com', 'www.gitlab.com', 'github.c
 /** `owner/repo` at least: a bare host is not a repository. */
 const REPO_PATH_MIN_SEGMENTS: number = 2;
 
-export type DeliverableQuestion = {
+/** What the student does with a question: writes an answer, or picks one option. */
+export const QUESTION_TYPES = ['written', 'choice'] as const;
+export type QuestionType = (typeof QUESTION_TYPES)[number];
+
+type QuestionBase = {
   /** Opaque and permanent within its deliverable: the answers are keyed by it. */
   id: string;
-  text: string;
-  /** The answer is cut here; null for no limit. */
-  maxChars: number | null;
   /** What a full answer is worth; the questions add up to the deliverable's maximum. */
   points: number;
 };
+
+export type WrittenQuestion = QuestionBase & {
+  type: 'written';
+  text: string;
+  /** The answer is cut here; null for no limit. */
+  maxChars: number | null;
+};
+
+/** One option of a multiple choice question. Nothing in it says whether it is the correct one. */
+export type ChoiceOption = {
+  id: string;
+  text: Dictionary<string>;
+};
+
+/** A question of the bank (docs/practice.md) asked inside a deliverable. */
+export type ChoiceQuestion = QuestionBase & {
+  type: 'choice';
+  bankQuestionId: string;
+  /** Copied from the bank when the question is added, and again when the deliverable is opened. */
+  prompt: Dictionary<string>;
+  /** Drawn from the bank when the deliverable is opened and frozen there; empty in a draft. */
+  options: ChoiceOption[];
+};
+
+export type DeliverableQuestion = WrittenQuestion | ChoiceQuestion;
+
+/** Choice question id → the id of its correct option. It lives apart from the deliverable, in
+    `private/answerKey`, because every student the deliverable is for reads the deliverable itself. */
+export type AnswerKey = Record<string, string>;
 
 /** What a teacher sets. */
 export type DeliverableSettings = {
@@ -91,8 +125,10 @@ export type Deliverable = DeliverableSettings & {
   closesAtMs: number | null;
 };
 
-/** Question id → the student's text. */
+/** Written question id → the student's text. */
 export type SubmissionAnswers = Record<string, string>;
+/** Choice question id → the id of the option the student picked. */
+export type SubmissionChoices = Record<string, string>;
 
 export type TypingJump = {
   /** Seconds of the timeline (`TypingSignals.elapsedSeconds`) when it happened. */
@@ -127,6 +163,7 @@ export type Submission = {
   displayName: string;
   email: string;
   answers: SubmissionAnswers;
+  choices: SubmissionChoices;
   url: string;
   typing: TypingSignals | null;
   firstSavedAtMs: number | null;
@@ -256,5 +293,9 @@ export function isDeliverableFor(deliverable: Deliverable, uid: string): boolean
 }
 
 export function hasContent(submission: Submission): boolean {
-  return submission.url !== '' || Object.values(submission.answers).some((answer) => answer.trim() !== '');
+  return (
+    submission.url !== '' ||
+    Object.values(submission.answers).some((answer) => answer.trim() !== '') ||
+    Object.keys(submission.choices).length > 0
+  );
 }

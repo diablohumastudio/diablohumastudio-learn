@@ -1,5 +1,5 @@
 import { emptyTypingSignals } from '../../data/deliverable/types';
-import type { SubmissionAnswers, TypingSignals } from '../../data/deliverable/types';
+import type { SubmissionAnswers, SubmissionChoices, TypingSignals } from '../../data/deliverable/types';
 
 /* What the student wrote lives in this browser until the server confirms it has it: a reload,
    a closed tab or a dropped connection never loses it. The record existing at all means there
@@ -7,6 +7,7 @@ import type { SubmissionAnswers, TypingSignals } from '../../data/deliverable/ty
 
 export type StoredDraft = {
   answers: SubmissionAnswers;
+  choices: SubmissionChoices;
   url: string;
   typing: TypingSignals;
 };
@@ -22,6 +23,7 @@ export function readStoredDraft(deliverableId: string, uid: string): StoredDraft
     const parsed = JSON.parse(raw);
     return {
       answers: typeof parsed.answers === 'object' && parsed.answers !== null ? parsed.answers : {},
+      choices: typeof parsed.choices === 'object' && parsed.choices !== null ? parsed.choices : {},
       url: typeof parsed.url === 'string' ? parsed.url : '',
       typing: { ...emptyTypingSignals(), ...(parsed.typing ?? {}) },
     };

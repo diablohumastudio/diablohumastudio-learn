@@ -50,7 +50,8 @@ exams/{examId}                                         multiple option exam
   attempts/{uid}                                       what one student saw and answered (server writes)
   grades/{uid}                                         score and key for one student (server writes)
 
-deliverables/{id}                                      homework or exam handed in as text or link
+deliverables/{id}                                      homework or exam handed in as answers or link
+  private/answerKey                                    the correct option of its multiple choice questions
   submissions/{uid}                                    what one student handed in
   reviews/{uid}                                        score and comments for one student
 ```
@@ -166,13 +167,19 @@ The texts are frozen in the row, so a replay stays exact after the bank is edite
 
 | Key | Fields | Written by | Read by | Detail |
 |---|---|---|---|---|
-| generated id | `title`, `courseSlug`, `role 'homework' \| 'exam'`, `kind 'text' \| 'repo' \| 'docLink'`, `guideUrl`, `instructions`, `questions[] {id, text, maxChars \| null, points}`, `maxScore`, `assignedUids[]`, `forEveryone`, `durationMinutes`, `deadline`, `status 'draft' \| 'opened'`, `createdAt`, `openedAt`, `closesAt` | teacher | teachers; once opened, the members it is for | [deliverables.md](deliverables.md) |
+| generated id | `title`, `courseSlug`, `role 'homework' \| 'exam'`, `kind 'text' \| 'repo' \| 'docLink'`, `guideUrl`, `instructions`, `questions[]` of two shapes, `{id, type 'written', text, maxChars \| null, points}` and `{id, type 'choice', bankQuestionId, prompt {en, es}, options[] {id, text {en, es}}, points}` (no `type` means written), `maxScore`, `assignedUids[]`, `forEveryone`, `durationMinutes`, `deadline`, `status 'draft' \| 'opened'`, `createdAt`, `openedAt`, `closesAt` | teacher | teachers; once opened, the members it is for | [deliverables.md](deliverables.md) |
+
+### deliverables/{id}/private/answerKey
+
+| Key | Fields | Written by | Read by |
+|---|---|---|---|
+| (`id`, the literal `answerKey`) | `correctOptionIds {questionId: optionId}` | the teacher's browser, in the batch that opens the deliverable; exists only when it has multiple choice questions | teachers; a student it is for, once `closesAt` has passed and their review exists |
 
 ### deliverables/{id}/submissions/{uid}
 
 | Key | Fields | Written by | Read by |
 |---|---|---|---|
-| (`id`, `uid`) | `displayName`, `email`, `answers {questionId: text}`, `url`, `typing {…} \| null`, `firstSavedAt`, `savedAt` | student while the deliverable is opened and is for them; deleted only by a teacher | its owner, teachers |
+| (`id`, `uid`) | `displayName`, `email`, `answers {questionId: text}`, `choices {questionId: optionId}`, `url`, `typing {…} \| null`, `firstSavedAt`, `savedAt` | student while the deliverable is opened and is for them; deleted only by a teacher | its owner, teachers |
 
 ### deliverables/{id}/reviews/{uid}
 
@@ -215,7 +222,10 @@ Every arrow is a stored string (or list of strings) that names a key somewhere e
 | `exams/{id}/grades/{uid}` | `correctOptionIds {q: option}` | the same answer ids | |
 | `settings/examLock` | `examId` | `exams/{id}` | |
 | `deliverables/{id}` | `courseSlug` | course (code) | |
-| `deliverables/{id}/submissions/{uid}` | `answers {q: text}` | `deliverables.questions[].id` | Ids local to the deliverable |
+| `deliverables/{id}` | `questions[].bankQuestionId` | `questions/{id}` or `examQuestions/{id}` | Multiple choice questions only. Read when the deliverable is opened; afterwards the deliverable holds its own copy of the prompt and of four options |
+| `deliverables/{id}` | `questions[].options[].id` | `correct[].id` / `incorrect[].id` in the bank | Copied when the deliverable opens; an answer without an id gets one for the copy only, not saved back |
+| `deliverables/{id}/private/answerKey` | `correctOptionIds {q: option}` | `deliverables.questions[].id`, `questions[].options[].id` | |
+| `deliverables/{id}/submissions/{uid}` | `answers {q: text}`, `choices {q: option}` | `deliverables.questions[].id`; `questions[].options[].id` | Ids local to the deliverable |
 | `deliverables/{id}/reviews/{uid}` | `scores {q}`, `comments {q}` | `deliverables.questions[].id` | |
 | `deliverables/{id}/reviews/{uid}` | `reviewedBy` | `teachers/{uid}`, or the script's `--by` | |
 
@@ -259,6 +269,8 @@ erDiagram
   EXAM ||--o| EXAM_LOCK : "the one running"
   COURSE_CODE ||--o{ DELIVERABLE : courseSlug
   MEMBER }o--o{ DELIVERABLE : assignedUids
+  QUESTION }o--o{ DELIVERABLE : "questions[].bankQuestionId"
+  DELIVERABLE ||--o| ANSWER_KEY : id
   DELIVERABLE ||--o{ SUBMISSION : id
   DELIVERABLE ||--o{ REVIEW : id
   TEACHER ||--o{ REVIEW : reviewedBy

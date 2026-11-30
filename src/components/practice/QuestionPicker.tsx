@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { LEARN_COURSES, courseTopics, findCourse } from '../../data/learn';
 import { questionTopicTitle, questionsWithIds } from '../../data/practice';
 import type { PracticeQuestion } from '../../data/practice';
@@ -17,6 +18,8 @@ type QuestionPickerProps = {
   questions: readonly PracticeQuestion[];
   /** A form with several pickers (the rounds of a homework) has its own course select. */
   hideCourse?: boolean;
+  /** Shown as the first row of the question list, whatever the filter leaves in it. */
+  listHeader?: ReactNode;
 };
 
 /** What the dropdown narrows the list to; the text search narrows it further. */
@@ -88,6 +91,7 @@ export default function QuestionPicker({
   onChange,
   questions,
   hideCourse = false,
+  listHeader,
 }: QuestionPickerProps) {
   const t = useT(practiceDict);
   const locale = useLocale();
@@ -242,6 +246,7 @@ export default function QuestionPicker({
         </label>
 
         <div className={s.questionList}>
+          {listHeader}
           {shownQuestions.length === 0 ? (
             <span className={ui.mono}>{t.pickerNoMatches}</span>
           ) : (

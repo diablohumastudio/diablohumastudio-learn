@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, DragEvent } from 'react';
+import { hasChoiceQuestions, isChoiceQuestion, questionPrompt } from '../../data/deliverable/choice';
 import {
   AUTOSAVE_MS,
   SAVE_GRACE_MS,
@@ -11,7 +12,15 @@ import {
   isDeliverableOver,
   isValidSubmissionUrl,
 } from '../../data/deliverable/types';
-import type { Deliverable, Review, Submission, SubmissionAnswers } from '../../data/deliverable/types';
+import type {
+  AnswerKey,
+  Deliverable,
+  DeliverableQuestion,
+  Review,
+  Submission,
+  SubmissionAnswers,
+  SubmissionChoices,
+} from '../../data/deliverable/types';
 import { coursePath, findCourse, querySlug } from '../../data/learn';
 import type { LearnCourse } from '../../data/learn';
 import { deliverableDict } from '../../i18n/pages/deliverable';
@@ -23,9 +32,10 @@ import { countdownText, dateTimeText, durationText } from '../exam/format';
 import SignInRedirect from '../learn/SignInRedirect';
 import ui from '../learn/ui.module.css';
 import { useAuthUser } from '../learn/useAuthUser';
+import ChoiceOptionList from './ChoiceOptionList';
 import s from './DeliverableApp.module.css';
 import { clearStoredDraft, readStoredDraft, writeStoredDraft } from './deliverableStorage';
-import { fetchSubmission, saveSubmission, subscribeDeliverable, subscribeReview } from './deliverables';
+import { fetchAnswerKey, fetchSubmission, saveSubmission, subscribeDeliverable, subscribeReview } from './deliverables';
 import { roleText, timeText } from './format';
 import TextWithImages from './TextWithImages';
 import { useTypingRecorder } from './typingSignals';
@@ -42,13 +52,15 @@ type SubmissionEditorProps = {
   /** What the server had when the page opened; null when the student never saved. */
   remote: Submission | null;
   review: Review | null;
+  /** The correct option of each choice question, once the rules release it; null until then. */
+  answerKey: AnswerKey | null;
   nowMs: number;
 };
 
 /* The student's text lives in this browser until the server confirms it has it, and is saved by
    itself every minute while it changes. What counts is the last version saved before the close:
    the rules stamp every save with the server's clock and refuse any other stamp. */
-function SubmissionEditor({ deliverable, user, course, remote, review, nowMs }: SubmissionEditorProps) {
+function SubmissionEditor({ deliverable, user, course, remote, review, answerKey, nowMs }: SubmissionEditorProps) {
   const t = useT(deliverableDict);
   const locale = useLocale();
   const uid = user.uid;
@@ -57,6 +69,7 @@ function SubmissionEditor({ deliverable, user, course, remote, review, nowMs }: 
   const closesAtMs = deliverable.closesAtMs ?? nowMs;
   const [stored] = useState(() => readStoredDraft(deliverable.id, uid));
   const [answers, setAnswers] = useState<SubmissionAnswers>(() => stored?.answers ?? remote?.answers ?? {});
+  const [choices, setChoices] = useState<SubmissionChoices>(() => stored?.choices ?? remote?.choices ?? {});
   const [url, setUrl] = useState<string>(() => stored?.url ?? remote?.url ?? '');
   // A draft kept in this browser is, by definition, not confirmed saved.
   const [dirty, setDirty] = useState<boolean>(stored !== null);
@@ -69,8 +82,8 @@ function SubmissionEditor({ deliverable, user, course, remote, review, nowMs }: 
   /** Counts every change: a save confirms only the version it sent. */
   const versionRef = useRef(0);
   const sendingRef = useRef(false);
-  const stateRef = useRef({ answers, url, dirty });
-  stateRef.current = { answers, url, dirty };
+  const stateRef = useRef({ answers, choices, url, dirty });
+  stateRef.current = { answers, choices, url, dirty };
   const recorder = useTypingRecorder(
     stored?.typing ?? remote?.typing ?? null,
     () => Object.values(stateRef.current.answers).reduce((sum, answer) => sum + answer.length, 0),
@@ -95,6 +108,7 @@ function SubmissionEditor({ deliverable, user, course, remote, review, nowMs }: 
           displayName: user.displayName ?? '',
           email: user.email ?? '',
           answers: isText ? current.answers : {},
+          choices: isText ? current.choices : {},
           url: isText ? '' : current.url.trim(),
           typing: isText ? recorder.read() : null,
         },
@@ -155,10 +169,10 @@ function SubmissionEditor({ deliverable, user, course, remote, review, nowMs }: 
     };
   }, [save]);
 
-  function keepDraft(nextAnswers: SubmissionAnswers, nextUrl: string): void {
+  function keepDraft(nextAnswers: SubmissionAnswers, nextChoices: SubmissionChoices, nextUrl: string): void {
     versionRef.current += 1;
     setDirty(true);
-    writeStoredDraft(deliverable.id, uid, { answers: nextAnswers, url: nextUrl, typing: recorder.read() });
+    writeStoredDraft(deliverable.id, uid, { answers: nextAnswers, choices: nextChoices, url: nextUrl, typing: recorder.read() });
   }
 
   function changeAnswer(questionId: string, value: string): void {
@@ -166,12 +180,18 @@ function SubmissionEditor({ deliverable, user, course, remote, review, nowMs }: 
     recorder.recordInput(questionId, previous.length, value.length);
     const nextAnswers = { ...answers, [questionId]: value };
     setAnswers(nextAnswers);
-    keepDraft(nextAnswers, url);
+    keepDraft(nextAnswers, choices, url);
+  }
+
+  function changeChoice(questionId: string, optionId: string): void {
+    const nextChoices = { ...choices, [questionId]: optionId };
+    setChoices(nextChoices);
+    keepDraft(answers, nextChoices, url);
   }
 
   function changeUrl(value: string): void {
     setUrl(value);
-    keepDraft(answers, value);
+    keepDraft(answers, choices, value);
   }
 
   function refusePaste(event: ClipboardEvent<HTMLTextAreaElement>): void {
@@ -192,6 +212,43 @@ function SubmissionEditor({ deliverable, user, course, remote, review, nowMs }: 
     if (dirty) return { text: t.unsavedChanges, className: s.statusWarn };
     if (savedAtMs !== null) return { text: t.savedAt.replace('{time}', timeText(savedAtMs, locale)), className: s.statusOk };
     return { text: t.notSaved, className: s.status };
+  }
+
+  /** Where the student answers a question: the options to pick from, or the field to write in. */
+  function answerField(question: DeliverableQuestion) {
+    if (isChoiceQuestion(question)) {
+      return (
+        <ChoiceOptionList
+          question={question}
+          uid={uid}
+          chosenOptionId={choices[question.id]}
+          correctOptionId={answerKey?.[question.id] ?? null}
+          chosenLabel={t.yourOptionTag}
+          onChoose={over ? undefined : (optionId) => changeChoice(question.id, optionId)}
+        />
+      );
+    }
+    const answer = answers[question.id] ?? '';
+    return (
+      <>
+        <textarea
+          className={s.answer}
+          value={answer}
+          disabled={over}
+          maxLength={question.maxChars ?? undefined}
+          autoComplete="off"
+          aria-label={question.text}
+          onChange={(event) => changeAnswer(question.id, event.target.value)}
+          onPaste={refusePaste}
+          onDrop={refuseDrop}
+        />
+        {question.maxChars !== null && (
+          <span className={s.counter}>
+            {t.charCount.replace('{count}', String(answer.length)).replace('{max}', String(question.maxChars))}
+          </span>
+        )}
+      </>
+    );
   }
 
   const status = statusLine();
@@ -240,7 +297,6 @@ function SubmissionEditor({ deliverable, user, course, remote, review, nowMs }: 
           {pasteNotice && <p className={ui.error}>{t.pasteBlocked}</p>}
           <ol className={s.list}>
             {deliverable.questions.map((question, index) => {
-              const answer = answers[question.id] ?? '';
               const questionScore = review?.scores[question.id] ?? null;
               const questionComment = review?.comments[question.id] ?? '';
               return (
@@ -248,23 +304,8 @@ function SubmissionEditor({ deliverable, user, course, remote, review, nowMs }: 
                   <span className={s.number}>
                     {index + 1} / {deliverable.questions.length} · {t.questionPoints.replace('{points}', String(question.points))}
                   </span>
-                  <p className={s.prompt}>{question.text}</p>
-                  <textarea
-                    className={s.answer}
-                    value={answer}
-                    disabled={over}
-                    maxLength={question.maxChars ?? undefined}
-                    autoComplete="off"
-                    aria-label={question.text}
-                    onChange={(event) => changeAnswer(question.id, event.target.value)}
-                    onPaste={refusePaste}
-                    onDrop={refuseDrop}
-                  />
-                  {question.maxChars !== null && (
-                    <span className={s.counter}>
-                      {t.charCount.replace('{count}', String(answer.length)).replace('{max}', String(question.maxChars))}
-                    </span>
-                  )}
+                  <p className={s.prompt}>{questionPrompt(question, locale)}</p>
+                  {answerField(question)}
                   {(questionScore !== null || questionComment !== '') && (
                     <div className={s.questionReview}>
                       {questionScore !== null && (
@@ -340,6 +381,14 @@ function DeliverableRoom({ user, course, deliverableId }: DeliverableRoomProps) 
   const [deliverable, setDeliverable] = useState<Deliverable | null | undefined>(undefined);
   const [submission, setSubmission] = useState<Submission | null | undefined>(undefined);
   const [review, setReview] = useState<Review | null>(null);
+  const [answerKey, setAnswerKey] = useState<AnswerKey | null>(null);
+  // The rules release the key of the choice questions to a student under these same conditions.
+  const isKeyReleased =
+    deliverable !== null &&
+    deliverable !== undefined &&
+    hasChoiceQuestions(deliverable.questions) &&
+    isDeliverableOver(deliverable, nowMs) &&
+    review !== null;
 
   // A draft is refused by the rules, which reads here as "not opened".
   useEffect(() => subscribeDeliverable(deliverableId, setDeliverable, () => setDeliverable(null)), [deliverableId]);
@@ -357,6 +406,13 @@ function DeliverableRoom({ user, course, deliverableId }: DeliverableRoomProps) 
     () => subscribeReview(deliverableId, user.uid, setReview, (error) => console.error('Could not load the review', error)),
     [deliverableId, user.uid]
   );
+
+  useEffect(() => {
+    if (!isKeyReleased) return;
+    fetchAnswerKey(deliverableId)
+      .then(setAnswerKey)
+      .catch((error) => console.error('Could not load the answer key', error));
+  }, [deliverableId, isKeyReleased]);
 
   if (deliverable === undefined || submission === undefined) {
     return (
@@ -385,6 +441,7 @@ function DeliverableRoom({ user, course, deliverableId }: DeliverableRoomProps) 
       course={course}
       remote={submission}
       review={review}
+      answerKey={answerKey}
       nowMs={nowMs}
     />
   );

@@ -5,6 +5,14 @@ import type { ReactNode } from 'react';
 import { assignedAccounts } from '../../data/course/assignment';
 import { memberName } from '../../data/course/types';
 import type { CourseMember } from '../../data/course/types';
+import {
+  DEFAULT_CHOICE_POINTS,
+  choiceScore,
+  freezeChoiceQuestions,
+  hasChoiceQuestions,
+  isChoiceQuestion,
+  questionPrompt,
+} from '../../data/deliverable/choice';
 import { hasImage, withImageLine } from '../../data/deliverable/image';
 import {
   DEFAULT_DURATION_MINUTES,
@@ -18,9 +26,11 @@ import {
   lateBySeconds,
   newQuestionId,
   questionsTotal,
+  roundScore,
   scoresTotal,
 } from '../../data/deliverable/types';
 import type {
+  AnswerKey,
   Deliverable,
   DeliverableKind,
   DeliverableQuestion,
@@ -42,8 +52,10 @@ import {
   teacherDeliverablePath,
   teacherSubmissionPath,
 } from '../../data/learn';
+import type { PracticeQuestion } from '../../data/practice';
 import { deliverableDict } from '../../i18n/pages/deliverable';
 import { useLocale, useT } from '../../i18n/useT';
+import type { Dictionary } from '../../i18n/useT';
 import { isFirebaseConfigured } from '../../lib/firebase';
 import StudentPicker from '../course/StudentPicker';
 import { useCourseMembers } from '../course/useCourseMembers';
@@ -53,11 +65,15 @@ import SignInRedirect from '../learn/SignInRedirect';
 import ui from '../learn/ui.module.css';
 import { useAuthUser } from '../learn/useAuthUser';
 import { useTeacherStatus } from '../learn/useTeacherStatus';
+import { activeQuestions, useExamOnlyBank, useQuestionBank } from '../practice/questions';
+import BankQuestionDialog from './BankQuestionDialog';
+import ChoiceOptionList from './ChoiceOptionList';
 import s from './DeliverableManager.module.css';
 import {
   closeDeliverableNow,
   createDeliverable,
   deleteDeliverable,
+  fetchAnswerKey,
   isPermissionDenied,
   openDeliverable,
   saveReview,
@@ -78,12 +94,24 @@ const MS_PER_MINUTE: number = 60_000;
 const STATUS_TICK_MS: number = 1000;
 const SCORE_STEP: number = 0.5;
 
-type QuestionDraft = {
+type WrittenQuestionDraft = {
   id: string;
+  type: 'written';
   text: string;
   maxChars: string;
   points: string;
 };
+
+/** A question of the bank in a draft: what the form shows of it, and what it is worth here. */
+type ChoiceQuestionDraft = {
+  id: string;
+  type: 'choice';
+  bankQuestionId: string;
+  prompt: Dictionary<string>;
+  points: string;
+};
+
+type QuestionDraft = WrittenQuestionDraft | ChoiceQuestionDraft;
 
 /** The form's values: numbers stay text until they are validated. */
 type Draft = {
@@ -107,8 +135,37 @@ type DraftValidation = { ok: true; settings: DeliverableSettings } | { ok: false
 
 type Screen = { kind: 'new'; role: DeliverableRole } | { kind: 'deliverable'; deliverableId: string };
 
-function newQuestionDraft(): QuestionDraft {
-  return { id: newQuestionId(), text: '', maxChars: '', points: String(DEFAULT_QUESTION_POINTS) };
+function newWrittenDraft(): WrittenQuestionDraft {
+  return { id: newQuestionId(), type: 'written', text: '', maxChars: '', points: String(DEFAULT_QUESTION_POINTS) };
+}
+
+function choiceDraftOf(bankQuestion: PracticeQuestion): ChoiceQuestionDraft {
+  return {
+    id: newQuestionId(),
+    type: 'choice',
+    bankQuestionId: bankQuestion.id,
+    prompt: bankQuestion.prompt,
+    points: String(DEFAULT_CHOICE_POINTS),
+  };
+}
+
+function questionDraftOf(question: DeliverableQuestion): QuestionDraft {
+  if (isChoiceQuestion(question)) {
+    return {
+      id: question.id,
+      type: 'choice',
+      bankQuestionId: question.bankQuestionId,
+      prompt: question.prompt,
+      points: String(question.points),
+    };
+  }
+  return {
+    id: question.id,
+    type: 'written',
+    text: question.text,
+    maxChars: question.maxChars === null ? '' : String(question.maxChars),
+    points: String(question.points),
+  };
 }
 
 function draftOf(deliverable: Deliverable | null, role: DeliverableRole): Draft {
@@ -120,7 +177,7 @@ function draftOf(deliverable: Deliverable | null, role: DeliverableRole): Draft 
       kind: 'text',
       guideUrl: '',
       instructions: '',
-      questions: [newQuestionDraft()],
+      questions: [newWrittenDraft()],
       maxScore: String(DEFAULT_MAX_SCORE),
       durationMinutes: String(DEFAULT_DURATION_MINUTES),
       deadline: '',
@@ -135,15 +192,7 @@ function draftOf(deliverable: Deliverable | null, role: DeliverableRole): Draft 
     kind: deliverable.kind,
     guideUrl: deliverable.guideUrl,
     instructions: deliverable.instructions,
-    questions:
-      deliverable.questions.length > 0
-        ? deliverable.questions.map((question) => ({
-            id: question.id,
-            text: question.text,
-            maxChars: question.maxChars === null ? '' : String(question.maxChars),
-            points: String(question.points),
-          }))
-        : [newQuestionDraft()],
+    questions: deliverable.questions.length > 0 ? deliverable.questions.map(questionDraftOf) : [newWrittenDraft()],
     maxScore: String(deliverable.maxScore),
     durationMinutes: String(deliverable.durationMinutes),
     deadline: deliverable.deadlineMs === null ? '' : toDateTimeLocal(deliverable.deadlineMs),
@@ -162,29 +211,52 @@ function isPositiveNumber(value: string): boolean {
 
 /** The points of the draft's questions, as the form shows them while they are typed. */
 function draftTotal(draft: Draft): number {
-  return questionsTotal(
-    draft.questions.map((question) => ({ id: question.id, text: question.text, maxChars: null, points: Number(question.points) || 0 }))
-  );
+  return roundScore(draft.questions.reduce((sum, question) => sum + (Number(question.points) || 0), 0));
+}
+
+function isWrittenDraft(question: QuestionDraft): question is WrittenQuestionDraft {
+  return question.type === 'written';
+}
+
+function isChoiceDraft(question: QuestionDraft): question is ChoiceQuestionDraft {
+  return question.type === 'choice';
+}
+
+/** The question a draft stands for. A choice one has no options yet: opening draws them. */
+function questionOfDraft(question: QuestionDraft): DeliverableQuestion {
+  if (!isWrittenDraft(question)) {
+    return {
+      id: question.id,
+      type: 'choice',
+      points: Number(question.points),
+      bankQuestionId: question.bankQuestionId,
+      prompt: question.prompt,
+      options: [],
+    };
+  }
+  return {
+    id: question.id,
+    type: 'written',
+    points: Number(question.points),
+    text: question.text.trim(),
+    maxChars: question.maxChars === '' ? null : Number(question.maxChars),
+  };
 }
 
 function validateQuestions(draft: Draft, t: DeliverableTexts): DraftValidation | DeliverableSettings['questions'] {
   if (draft.kind !== 'text') return [];
   if (draft.questions.length === 0) return { ok: false, message: t.validationQuestions };
-  if (draft.questions.some((question) => question.text.trim() === '')) {
+  const writtenDrafts = draft.questions.filter(isWrittenDraft);
+  if (writtenDrafts.some((question) => question.text.trim() === '')) {
     return { ok: false, message: t.validationQuestionText };
   }
-  if (draft.questions.some((question) => question.maxChars !== '' && !isPositiveInteger(Number(question.maxChars)))) {
+  if (writtenDrafts.some((question) => question.maxChars !== '' && !isPositiveInteger(Number(question.maxChars)))) {
     return { ok: false, message: t.validationMaxChars };
   }
   if (draft.questions.some((question) => !isPositiveNumber(question.points))) {
     return { ok: false, message: t.validationPoints };
   }
-  return draft.questions.map((question) => ({
-    id: question.id,
-    text: question.text.trim(),
-    maxChars: question.maxChars === '' ? null : Number(question.maxChars),
-    points: Number(question.points),
-  }));
+  return draft.questions.map(questionOfDraft);
 }
 
 /** `forOpen` also demands what opening needs: a close in the future for a homework. */
@@ -235,24 +307,62 @@ function listPathOf(role: DeliverableRole): string {
   return role === 'exam' ? TEACHER_EXAM_PATH : TEACHER_HOMEWORKS_PATH;
 }
 
-type QuestionEditorProps = {
+type QuestionEditorHeadProps = {
   number: number;
-  question: QuestionDraft;
+  typeText: string;
+  isOnlyQuestion: boolean;
+  onRemove: () => void;
+};
+
+function QuestionEditorHead({ number, typeText, isOnlyQuestion, onRemove }: QuestionEditorHeadProps) {
+  const t = useT(deliverableDict);
+  return (
+    <div className={s.questionHead}>
+      <span className={s.questionName}>
+        {t.questionNumber.replace('{number}', String(number))} · {typeText}
+      </span>
+      <button type="button" className={s.remove} onClick={onRemove} disabled={isOnlyQuestion} aria-label={t.removeQuestion}>
+        ×
+      </button>
+    </div>
+  );
+}
+
+type PointsFieldProps = {
+  points: string;
+  onChange: (points: string) => void;
+};
+
+function PointsField({ points, onChange }: PointsFieldProps) {
+  const t = useT(deliverableDict);
+  return (
+    <label className={s.pointsField}>
+      <span className={ui.label}>{t.pointsLabel}</span>
+      <input
+        className={ui.input}
+        type="number"
+        min={SCORE_STEP}
+        step={SCORE_STEP}
+        value={points}
+        onChange={(event) => onChange(event.target.value)}
+      />
+    </label>
+  );
+}
+
+type WrittenQuestionEditorProps = {
+  number: number;
+  question: WrittenQuestionDraft;
   isOnlyQuestion: boolean;
   onChange: (question: QuestionDraft) => void;
   onRemove: () => void;
 };
 
-function QuestionEditor({ number, question, isOnlyQuestion, onChange, onRemove }: QuestionEditorProps) {
+function WrittenQuestionEditor({ number, question, isOnlyQuestion, onChange, onRemove }: WrittenQuestionEditorProps) {
   const t = useT(deliverableDict);
   return (
     <div className={s.question}>
-      <div className={s.questionHead}>
-        <span className={s.questionName}>{t.questionNumber.replace('{number}', String(number))}</span>
-        <button type="button" className={s.remove} onClick={onRemove} disabled={isOnlyQuestion} aria-label={t.removeQuestion}>
-          ×
-        </button>
-      </div>
+      <QuestionEditorHead number={number} typeText={t.questionTypeWritten} isOnlyQuestion={isOnlyQuestion} onRemove={onRemove} />
       <label className={ui.field}>
         <span className={ui.label}>{t.questionTextLabel}</span>
         <textarea
@@ -262,17 +372,7 @@ function QuestionEditor({ number, question, isOnlyQuestion, onChange, onRemove }
         />
       </label>
       <div className={s.numbers}>
-        <label className={s.pointsField}>
-          <span className={ui.label}>{t.pointsLabel}</span>
-          <input
-            className={ui.input}
-            type="number"
-            min={SCORE_STEP}
-            step={SCORE_STEP}
-            value={question.points}
-            onChange={(event) => onChange({ ...question, points: event.target.value })}
-          />
-        </label>
+        <PointsField points={question.points} onChange={(points) => onChange({ ...question, points })} />
         <label className={s.maxCharsField}>
           <span className={ui.label}>{t.maxCharsLabel}</span>
           <input
@@ -283,6 +383,37 @@ function QuestionEditor({ number, question, isOnlyQuestion, onChange, onRemove }
             onChange={(event) => onChange({ ...question, maxChars: event.target.value })}
           />
         </label>
+      </div>
+    </div>
+  );
+}
+
+type ChoiceQuestionEditorProps = {
+  number: number;
+  question: ChoiceQuestionDraft;
+  /** Whether the bank still has the question active: opening needs it. */
+  isInBank: boolean;
+  isOnlyQuestion: boolean;
+  onChange: (question: QuestionDraft) => void;
+  onRemove: () => void;
+};
+
+/** A question of the bank inside the deliverable: its text is the bank's, only its points are set here. */
+function ChoiceQuestionEditor({ number, question, isInBank, isOnlyQuestion, onChange, onRemove }: ChoiceQuestionEditorProps) {
+  const t = useT(deliverableDict);
+  const locale = useLocale();
+  return (
+    <div className={s.question}>
+      <QuestionEditorHead
+        number={number}
+        typeText={t.questionTypeChoice.replace('{id}', question.bankQuestionId)}
+        isOnlyQuestion={isOnlyQuestion}
+        onRemove={onRemove}
+      />
+      <p className={s.questionText}>{question.prompt[locale]}</p>
+      {isInBank ? <span className={ui.mono}>{t.choiceFrozenHint}</span> : <p className={ui.error}>{t.choiceMissingInBank}</p>}
+      <div className={s.numbers}>
+        <PointsField points={question.points} onChange={(points) => onChange({ ...question, points })} />
       </div>
     </div>
   );
@@ -304,6 +435,13 @@ function DraftForm({ deliverable, role, onDeleted, onCreated }: DraftFormProps) 
   const [message, setMessage] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<'open' | 'delete' | null>(null);
+  const [isPickingBankQuestions, setIsPickingBankQuestions] = useState(false);
+  const bank = useQuestionBank();
+  const examOnlyBank = useExamOnlyBank();
+  const isBankLoading = bank.status === 'loading' || examOnlyBank.status === 'loading';
+  const bankQuestions = [...(bank.status === 'ready' ? bank.questions : []), ...(examOnlyBank.status === 'ready' ? examOnlyBank.questions : [])];
+  const activeBankQuestions = [...activeQuestions(bank), ...activeQuestions(examOnlyBank)];
+  const usedBankQuestionIds = draft.questions.filter(isChoiceDraft).map((question) => question.bankQuestionId);
 
   /** `after` leaves this screen with the action's result; without it the screen stays and says saved. */
   async function run<T>(action: () => Promise<T>, after: ((result: T) => void) | null) {
@@ -333,19 +471,31 @@ function DraftForm({ deliverable, role, onDeleted, onCreated }: DraftFormProps) 
     else void run(() => createDeliverable(validation.settings), onCreated);
   }
 
-  /* Saves first, so the deliverable that opens is the one on screen. It stays on this screen:
-     the subscription turns it into the opened view. */
+  function refuseToOpen(reason: string) {
+    setMessage(reason);
+    setConfirming(null);
+  }
+
+  /* Opens the deliverable that is on screen, saved in the same write. The choice questions are
+     frozen here, from the bank as it is now: their four options go into the deliverable and the
+     correct one into the key. It stays on this screen: the subscription turns it into the opened view. */
   function open(draftDeliverable: Deliverable) {
     const validation = validateDraft(draft, true, t);
     if (validation.ok === false) {
-      setMessage(validation.message);
-      setConfirming(null);
+      refuseToOpen(validation.message);
       return;
     }
-    void run(async () => {
-      await updateDeliverable(draftDeliverable.id, validation.settings);
-      await openDeliverable(draftDeliverable.id, closesAtOf(validation.settings));
-    }, null);
+    if (hasChoiceQuestions(validation.settings.questions) && isBankLoading) {
+      refuseToOpen(t.validationBankLoading);
+      return;
+    }
+    const frozen = freezeChoiceQuestions(validation.settings.questions, activeBankQuestions);
+    if (frozen.missingBankQuestionIds.length > 0) {
+      refuseToOpen(t.validationChoiceMissing.replace('{ids}', frozen.missingBankQuestionIds.join(', ')));
+      return;
+    }
+    const settings: DeliverableSettings = { ...validation.settings, questions: frozen.questions };
+    void run(() => openDeliverable(draftDeliverable.id, settings, frozen.answerKey, closesAtOf(settings)), null);
   }
 
   /* The upload ends after an unknown while: the line goes onto the text as it is then, not as
@@ -358,198 +508,237 @@ function DraftForm({ deliverable, role, onDeleted, onCreated }: DraftFormProps) 
     setDraft({ ...draft, questions: draft.questions.map((question) => (question.id === changed.id ? changed : question)) });
   }
 
+  function removeQuestion(removedId: string) {
+    setDraft({ ...draft, questions: draft.questions.filter((question) => question.id !== removedId) });
+  }
+
+  function addBankQuestions(pickedQuestions: PracticeQuestion[]) {
+    setDraft({ ...draft, questions: [...draft.questions, ...pickedQuestions.map(choiceDraftOf)] });
+    setIsPickingBankQuestions(false);
+  }
+
   return (
-    <form
-      className={s.form}
-      onSubmit={(event) => {
-        event.preventDefault();
-        save();
-      }}
-    >
-      <label className={ui.field}>
-        <span className={ui.label}>{t.titleLabel}</span>
-        <input
-          className={ui.input}
-          type="text"
-          value={draft.title}
-          onChange={(event) => setDraft({ ...draft, title: event.target.value })}
-        />
-      </label>
-
-      <div className={s.numbers}>
+    <>
+      <form
+        className={s.form}
+        onSubmit={(event) => {
+          event.preventDefault();
+          save();
+        }}
+      >
         <label className={ui.field}>
-          <span className={ui.label}>{t.courseLabel}</span>
-          <select
-            className={s.select}
-            value={draft.courseSlug}
-            onChange={(event) => setDraft({ ...draft, courseSlug: event.target.value, everyone: true, assignedUids: [] })}
-          >
-            {LEARN_COURSES.map((course) => (
-              <option key={course.slug} value={course.slug}>
-                {course.title}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className={ui.field}>
-          <span className={ui.label}>{t.kindLabel}</span>
-          <select
-            className={s.select}
-            value={draft.kind}
-            onChange={(event) => setDraft({ ...draft, kind: event.target.value as DeliverableKind })}
-          >
-            {DELIVERABLE_KINDS.map((option) => (
-              <option key={option} value={option}>
-                {kindText(option, t)}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-
-      <StudentPicker
-        // The members belong to the course: another course starts the list over.
-        key={draft.courseSlug}
-        courseSlug={draft.courseSlug}
-        everyone={draft.everyone}
-        assignedUids={draft.assignedUids}
-        onChange={(everyone, assignedUids) => setDraft({ ...draft, everyone, assignedUids })}
-      />
-
-      <label className={ui.field}>
-        <span className={ui.label}>{t.guideUrlLabel}</span>
-        <input
-          className={ui.input}
-          type="url"
-          placeholder="https://drive.google.com/…"
-          value={draft.guideUrl}
-          onChange={(event) => setDraft({ ...draft, guideUrl: event.target.value })}
-        />
-      </label>
-
-      <div className={ui.field}>
-        <label className={ui.field}>
-          <span className={ui.label}>{t.instructionsLabel}</span>
-          <textarea
-            className={s.textarea}
-            value={draft.instructions}
-            onChange={(event) => setDraft({ ...draft, instructions: event.target.value })}
+          <span className={ui.label}>{t.titleLabel}</span>
+          <input
+            className={ui.input}
+            type="text"
+            value={draft.title}
+            onChange={(event) => setDraft({ ...draft, title: event.target.value })}
           />
         </label>
-        <ImageUploadButton onUploaded={addInstructionsImage} />
-        {hasImage(draft.instructions) && (
-          <div className={s.preview}>
-            <span className={ui.label}>{t.imagePreviewLabel}</span>
-            <TextWithImages text={draft.instructions} textClassName={s.previewText} />
-          </div>
-        )}
-      </div>
 
-      {draft.kind === 'text' && (
-        <div className={ui.field}>
-          <span className={ui.label}>{t.questionsLabel}</span>
-          <div className={s.questions}>
-            {draft.questions.map((question, index) => (
-              <QuestionEditor
-                key={question.id}
-                number={index + 1}
-                question={question}
-                isOnlyQuestion={draft.questions.length === 1}
-                onChange={replaceQuestion}
-                onRemove={() => setDraft({ ...draft, questions: draft.questions.filter((q) => q.id !== question.id) })}
-              />
-            ))}
-          </div>
-          <div className={s.questionsFoot}>
-            <button
-              type="button"
-              className={s.add}
-              onClick={() => setDraft({ ...draft, questions: [...draft.questions, newQuestionDraft()] })}
+        <div className={s.numbers}>
+          <label className={ui.field}>
+            <span className={ui.label}>{t.courseLabel}</span>
+            <select
+              className={s.select}
+              value={draft.courseSlug}
+              onChange={(event) => setDraft({ ...draft, courseSlug: event.target.value, everyone: true, assignedUids: [] })}
             >
-              + {t.addQuestion}
-            </button>
-            <span className={s.total}>{t.totalPoints.replace('{total}', String(draftTotal(draft)))}</span>
-          </div>
+              {LEARN_COURSES.map((course) => (
+                <option key={course.slug} value={course.slug}>
+                  {course.title}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className={ui.field}>
+            <span className={ui.label}>{t.kindLabel}</span>
+            <select
+              className={s.select}
+              value={draft.kind}
+              onChange={(event) => setDraft({ ...draft, kind: event.target.value as DeliverableKind })}
+            >
+              {DELIVERABLE_KINDS.map((option) => (
+                <option key={option} value={option}>
+                  {kindText(option, t)}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
-      )}
 
-      <div className={s.numbers}>
-        {draft.kind !== 'text' && (
-          <label className={ui.field}>
-            <span className={ui.label}>{t.maxScoreLabel}</span>
-            <input
-              className={ui.input}
-              type="number"
-              min={1}
-              step={SCORE_STEP}
-              value={draft.maxScore}
-              onChange={(event) => setDraft({ ...draft, maxScore: event.target.value })}
-            />
-          </label>
-        )}
-        {draft.role === 'exam' ? (
-          <label className={ui.field}>
-            <span className={ui.label}>{t.durationLabel}</span>
-            <input
-              className={ui.input}
-              type="number"
-              min={1}
-              value={draft.durationMinutes}
-              onChange={(event) => setDraft({ ...draft, durationMinutes: event.target.value })}
-            />
-          </label>
-        ) : (
-          <label className={ui.field}>
-            <span className={ui.label}>{t.deadlineLabel}</span>
-            <input
-              className={s.dateInput}
-              type="datetime-local"
-              value={draft.deadline}
-              onChange={(event) => setDraft({ ...draft, deadline: event.target.value })}
-            />
-          </label>
-        )}
-      </div>
-
-      {message && <p className={ui.error}>{message}</p>}
-      {notice && <p className={ui.notice}>{notice}</p>}
-
-      {deliverable && confirming === 'open' && (
-        <ConfirmPanel
-          message={draft.role === 'exam' ? t.confirmOpenExam : t.confirmOpenHomework}
-          confirmLabel={busy ? t.opening : t.confirmOpenButton}
-          busy={busy}
-          onConfirm={() => open(deliverable)}
-          onCancel={() => setConfirming(null)}
+        <StudentPicker
+          // The members belong to the course: another course starts the list over.
+          key={draft.courseSlug}
+          courseSlug={draft.courseSlug}
+          everyone={draft.everyone}
+          assignedUids={draft.assignedUids}
+          onChange={(everyone, assignedUids) => setDraft({ ...draft, everyone, assignedUids })}
         />
-      )}
-      {deliverable && confirming === 'delete' && (
-        <ConfirmPanel
-          message={t.confirmDelete}
-          confirmLabel={t.confirmDeleteButton}
-          busy={busy}
-          onConfirm={() => void run(() => deleteDeliverable(deliverable.id), onDeleted)}
-          onCancel={() => setConfirming(null)}
-        />
-      )}
-      {confirming === null && (
-        <div className={s.actions}>
-          <button type="submit" className={deliverable ? s.secondary : s.primary} disabled={busy}>
-            {busy ? t.saving : t.save}
-          </button>
-          {deliverable && (
-            <>
-              <button type="button" className={s.primary} onClick={() => setConfirming('open')} disabled={busy}>
-                {t.open}
-              </button>
-              <button type="button" className={s.delete} onClick={() => setConfirming('delete')} disabled={busy}>
-                {t.deleteDeliverable}
-              </button>
-            </>
+
+        <label className={ui.field}>
+          <span className={ui.label}>{t.guideUrlLabel}</span>
+          <input
+            className={ui.input}
+            type="url"
+            placeholder="https://drive.google.com/…"
+            value={draft.guideUrl}
+            onChange={(event) => setDraft({ ...draft, guideUrl: event.target.value })}
+          />
+        </label>
+
+        <div className={ui.field}>
+          <label className={ui.field}>
+            <span className={ui.label}>{t.instructionsLabel}</span>
+            <textarea
+              className={s.textarea}
+              value={draft.instructions}
+              onChange={(event) => setDraft({ ...draft, instructions: event.target.value })}
+            />
+          </label>
+          <ImageUploadButton onUploaded={addInstructionsImage} />
+          {hasImage(draft.instructions) && (
+            <div className={s.preview}>
+              <span className={ui.label}>{t.imagePreviewLabel}</span>
+              <TextWithImages text={draft.instructions} textClassName={s.previewText} />
+            </div>
           )}
         </div>
+
+        {draft.kind === 'text' && (
+          <div className={ui.field}>
+            <span className={ui.label}>{t.questionsLabel}</span>
+            <div className={s.questions}>
+              {draft.questions.map((question, index) =>
+                isWrittenDraft(question) ? (
+                  <WrittenQuestionEditor
+                    key={question.id}
+                    number={index + 1}
+                    question={question}
+                    isOnlyQuestion={draft.questions.length === 1}
+                    onChange={replaceQuestion}
+                    onRemove={() => removeQuestion(question.id)}
+                  />
+                ) : (
+                  <ChoiceQuestionEditor
+                    key={question.id}
+                    number={index + 1}
+                    question={question}
+                    // While the bank loads nothing says the question is gone.
+                    isInBank={isBankLoading || activeBankQuestions.some((bankQuestion) => bankQuestion.id === question.bankQuestionId)}
+                    isOnlyQuestion={draft.questions.length === 1}
+                    onChange={replaceQuestion}
+                    onRemove={() => removeQuestion(question.id)}
+                  />
+                )
+              )}
+            </div>
+            <div className={s.questionsFoot}>
+              <div className={s.addButtons}>
+                <button
+                  type="button"
+                  className={s.add}
+                  onClick={() => setDraft({ ...draft, questions: [...draft.questions, newWrittenDraft()] })}
+                >
+                  + {t.addQuestion}
+                </button>
+                <button type="button" className={s.add} onClick={() => setIsPickingBankQuestions(true)} disabled={isBankLoading}>
+                  + {t.addChoiceQuestion}
+                </button>
+              </div>
+              <span className={s.total}>{t.totalPoints.replace('{total}', String(draftTotal(draft)))}</span>
+            </div>
+          </div>
+        )}
+
+        <div className={s.numbers}>
+          {draft.kind !== 'text' && (
+            <label className={ui.field}>
+              <span className={ui.label}>{t.maxScoreLabel}</span>
+              <input
+                className={ui.input}
+                type="number"
+                min={1}
+                step={SCORE_STEP}
+                value={draft.maxScore}
+                onChange={(event) => setDraft({ ...draft, maxScore: event.target.value })}
+              />
+            </label>
+          )}
+          {draft.role === 'exam' ? (
+            <label className={ui.field}>
+              <span className={ui.label}>{t.durationLabel}</span>
+              <input
+                className={ui.input}
+                type="number"
+                min={1}
+                value={draft.durationMinutes}
+                onChange={(event) => setDraft({ ...draft, durationMinutes: event.target.value })}
+              />
+            </label>
+          ) : (
+            <label className={ui.field}>
+              <span className={ui.label}>{t.deadlineLabel}</span>
+              <input
+                className={s.dateInput}
+                type="datetime-local"
+                value={draft.deadline}
+                onChange={(event) => setDraft({ ...draft, deadline: event.target.value })}
+              />
+            </label>
+          )}
+        </div>
+
+        {message && <p className={ui.error}>{message}</p>}
+        {notice && <p className={ui.notice}>{notice}</p>}
+
+        {deliverable && confirming === 'open' && (
+          <ConfirmPanel
+            message={draft.role === 'exam' ? t.confirmOpenExam : t.confirmOpenHomework}
+            confirmLabel={busy ? t.opening : t.confirmOpenButton}
+            busy={busy}
+            onConfirm={() => open(deliverable)}
+            onCancel={() => setConfirming(null)}
+          />
+        )}
+        {deliverable && confirming === 'delete' && (
+          <ConfirmPanel
+            message={t.confirmDelete}
+            confirmLabel={t.confirmDeleteButton}
+            busy={busy}
+            onConfirm={() => void run(() => deleteDeliverable(deliverable.id, hasChoiceQuestions(deliverable.questions)), onDeleted)}
+            onCancel={() => setConfirming(null)}
+          />
+        )}
+        {confirming === null && (
+          <div className={s.actions}>
+            <button type="submit" className={deliverable ? s.secondary : s.primary} disabled={busy}>
+              {busy ? t.saving : t.save}
+            </button>
+            {deliverable && (
+              <>
+                <button type="button" className={s.primary} onClick={() => setConfirming('open')} disabled={busy}>
+                  {t.open}
+                </button>
+                <button type="button" className={s.delete} onClick={() => setConfirming('delete')} disabled={busy}>
+                  {t.deleteDeliverable}
+                </button>
+              </>
+            )}
+          </div>
+        )}
+      </form>
+      {/* Outside the form: the dialog holds the bank's own form, and a form cannot sit inside another. */}
+      {isPickingBankQuestions && (
+        <BankQuestionDialog
+          courseSlug={draft.courseSlug}
+          pickableQuestions={activeBankQuestions.filter((bankQuestion) => !usedBankQuestionIds.includes(bankQuestion.id))}
+          bankQuestions={bankQuestions}
+          onAdd={addBankQuestions}
+          onClose={() => setIsPickingBankQuestions(false)}
+        />
       )}
-    </form>
+    </>
   );
 }
 
@@ -564,12 +753,19 @@ type ReviewDraft = {
   comments: Record<string, string>;
 };
 
-function reviewDraftOf(deliverable: Deliverable, review: Review | null): ReviewDraft {
+/** The score a question starts with in the form: the one already saved; failing that, what the
+    key gives a choice question; nothing for a written one, which only the teacher can judge. */
+function initialScoreText(question: DeliverableQuestion, review: Review | null, submission: Submission, answerKey: AnswerKey): string {
+  const savedScore = review?.scores[question.id];
+  if (savedScore !== null && savedScore !== undefined) return String(savedScore);
+  return isChoiceQuestion(question) ? String(choiceScore(question, submission.choices[question.id], answerKey)) : '';
+}
+
+function reviewDraftOf(deliverable: Deliverable, review: Review | null, submission: Submission, answerKey: AnswerKey): ReviewDraft {
   const scores: Record<string, string> = {};
   const comments: Record<string, string> = {};
   for (const question of deliverable.questions) {
-    const score = review?.scores[question.id];
-    scores[question.id] = score === null || score === undefined ? '' : String(score);
+    scores[question.id] = initialScoreText(question, review, submission, answerKey);
     comments[question.id] = review?.comments[question.id] ?? '';
   }
   // A review saved before scores were per question, on a single question: its total is that score.
@@ -598,22 +794,47 @@ type AnswerReviewProps = {
   question: DeliverableQuestion;
   number: number;
   count: number;
-  answer: string;
+  submission: Submission;
+  answerKey: AnswerKey;
   score: string;
   comment: string;
   onChange: (score: string, comment: string) => void;
 };
 
-/** One answer as saved, with its score out of the question's points and a remark on it. */
-function AnswerReview({ question, number, count, answer, score, comment, onChange }: AnswerReviewProps) {
+/** What the student answered, as saved: the options as they saw them with their pick and the
+    correct one, or the text they wrote. */
+function SavedAnswer({ question, submission, answerKey }: Pick<AnswerReviewProps, 'question' | 'submission' | 'answerKey'>) {
   const t = useT(deliverableDict);
+  if (isChoiceQuestion(question)) {
+    return (
+      <>
+        {submission.choices[question.id] === undefined && <span className={s.noAnswer}>{t.noAnswer}</span>}
+        <ChoiceOptionList
+          question={question}
+          uid={submission.uid}
+          chosenOptionId={submission.choices[question.id]}
+          correctOptionId={answerKey[question.id] ?? null}
+          chosenLabel={t.studentOptionTag}
+        />
+        <span className={ui.mono}>{t.choiceScoreHint}</span>
+      </>
+    );
+  }
+  const answer = submission.answers[question.id] ?? '';
+  return answer.trim() === '' ? <span className={s.noAnswer}>{t.noAnswer}</span> : <p className={s.answerText}>{answer}</p>;
+}
+
+/** One answer as saved, with its score out of the question's points and a remark on it. */
+function AnswerReview({ question, number, count, submission, answerKey, score, comment, onChange }: AnswerReviewProps) {
+  const t = useT(deliverableDict);
+  const locale = useLocale();
   return (
     <div className={s.answerCard}>
       <span className={s.questionName}>
         {number} / {count} · {t.questionPoints.replace('{points}', String(question.points))}
       </span>
-      <p className={s.questionText}>{question.text}</p>
-      {answer.trim() === '' ? <span className={s.noAnswer}>{t.noAnswer}</span> : <p className={s.answerText}>{answer}</p>}
+      <p className={s.questionText}>{questionPrompt(question, locale)}</p>
+      <SavedAnswer question={question} submission={submission} answerKey={answerKey} />
       <div className={s.reviewRow}>
         <label className={s.scoreField}>
           <span className={ui.label}>
@@ -642,18 +863,20 @@ type ReviewFormProps = {
   deliverable: Deliverable;
   submission: Submission;
   review: Review | null;
+  /** The correct option of each choice question; empty when the deliverable has none. */
+  answerKey: AnswerKey;
   /** Shown between the answers and the total: the typing signals. */
   children?: ReactNode;
 };
 
 /** The teacher's review. For text, a score and a remark under each answer and the total they add
     up to; for a link, one score. A general comment in both cases. */
-function ReviewForm({ deliverable, submission, review, children }: ReviewFormProps) {
+function ReviewForm({ deliverable, submission, review, answerKey, children }: ReviewFormProps) {
   const t = useT(deliverableDict);
   const locale = useLocale();
   const auth = useAuthUser();
   const isText = deliverable.kind === 'text';
-  const [draft, setDraft] = useState<ReviewDraft>(() => reviewDraftOf(deliverable, review));
+  const [draft, setDraft] = useState<ReviewDraft>(() => reviewDraftOf(deliverable, review, submission, answerKey));
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -665,8 +888,8 @@ function ReviewForm({ deliverable, submission, review, children }: ReviewFormPro
 
   // A review that arrives after the form did fills it in, unless the teacher already typed.
   useEffect(() => {
-    if (review !== null && !touched) setDraft(reviewDraftOf(deliverable, review));
-  }, [deliverable, review, touched]);
+    if (review !== null && !touched) setDraft(reviewDraftOf(deliverable, review, submission, answerKey));
+  }, [deliverable, review, submission, answerKey, touched]);
 
   function change(changes: Partial<ReviewDraft>): void {
     setTouched(true);
@@ -732,7 +955,8 @@ function ReviewForm({ deliverable, submission, review, children }: ReviewFormPro
               question={question}
               number={index + 1}
               count={deliverable.questions.length}
-              answer={submission.answers[question.id] ?? ''}
+              submission={submission}
+              answerKey={answerKey}
               score={draft.scores[question.id] ?? ''}
               comment={draft.comments[question.id] ?? ''}
               onChange={(score, comment) => changeAnswer(question.id, score, comment)}
@@ -789,10 +1013,30 @@ type SubmissionReviewProps = {
   onBack: () => void;
 };
 
+/** The key of a deliverable's choice questions, for a teacher; undefined while it loads. A
+    deliverable without choice questions has nothing to read. */
+function useAnswerKey(deliverable: Deliverable): AnswerKey | undefined {
+  const hasChoices = hasChoiceQuestions(deliverable.questions);
+  const [answerKey, setAnswerKey] = useState<AnswerKey | undefined>(hasChoices ? undefined : {});
+
+  useEffect(() => {
+    if (!hasChoices) return;
+    fetchAnswerKey(deliverable.id)
+      .then((loaded) => setAnswerKey(loaded ?? {}))
+      .catch((error) => {
+        console.error('Could not load the answer key', error);
+        setAnswerKey({});
+      });
+  }, [deliverable.id, hasChoices]);
+
+  return answerKey;
+}
+
 /** One student's submission as saved, its typing signals and the teacher's review. */
 function SubmissionReview({ deliverable, submission, review, onBack }: SubmissionReviewProps) {
   const t = useT(deliverableDict);
   const locale = useLocale();
+  const answerKey = useAnswerKey(deliverable);
   const charsWritten = Object.values(submission.answers).reduce((sum, answer) => sum + answer.length, 0);
 
   return (
@@ -826,11 +1070,16 @@ function SubmissionReview({ deliverable, submission, review, onBack }: Submissio
         </div>
       )}
 
-      <ReviewForm key={submission.uid} deliverable={deliverable} submission={submission} review={review}>
-        {deliverable.kind === 'text' && (
-          <TypingSignalsView signals={submission.typing} questions={deliverable.questions} charsWritten={charsWritten} />
-        )}
-      </ReviewForm>
+      {/* The form's starting scores come from the key, so it waits for it. */}
+      {answerKey === undefined ? (
+        <span className={ui.mono}>{t.loading}</span>
+      ) : (
+        <ReviewForm key={submission.uid} deliverable={deliverable} submission={submission} review={review} answerKey={answerKey}>
+          {deliverable.kind === 'text' && (
+            <TypingSignalsView signals={submission.typing} questions={deliverable.questions} charsWritten={charsWritten} />
+          )}
+        </ReviewForm>
+      )}
     </>
   );
 }
@@ -998,7 +1247,7 @@ function OpenedDeliverable({ deliverable, reviewUid, onOpenSubmission, onCloseSu
           message={t.confirmDelete}
           confirmLabel={t.confirmDeleteButton}
           busy={busy}
-          onConfirm={() => void run(() => deleteDeliverable(deliverable.id), onDeleted)}
+          onConfirm={() => void run(() => deleteDeliverable(deliverable.id, hasChoiceQuestions(deliverable.questions)), onDeleted)}
           onCancel={() => setConfirming(null)}
         />
       )}
