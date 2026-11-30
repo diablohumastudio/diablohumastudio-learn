@@ -13,10 +13,8 @@ import {
   SETTINGS_COLLECTION,
 } from '../data/exam/types';
 import type { ExamApiErrorCode } from '../data/exam/types';
-import { getAdminAuth, getAdminDb, isFirebaseAdminConfigured } from './firebaseAdmin';
-
-const BEARER_PREFIX: string = 'Bearer ';
-const TEACHERS_COLLECTION: string = 'teachers';
+import { callerOf, teacherRef } from './apiAuth';
+import { getAdminDb, isFirebaseAdminConfigured } from './firebaseAdmin';
 
 const STATUS_BY_ERROR: Record<ExamApiErrorCode, number> = {
   unauthenticated: 401,
@@ -50,21 +48,13 @@ export type ExamApiContext = {
 };
 
 async function verifiedCaller(req: NextApiRequest): Promise<DecodedIdToken> {
-  const header = req.headers.authorization ?? '';
-  if (!header.startsWith(BEARER_PREFIX)) throw new ExamApiError('unauthenticated');
-  try {
-    return await getAdminAuth().verifyIdToken(header.slice(BEARER_PREFIX.length));
-  } catch {
-    throw new ExamApiError('unauthenticated');
-  }
-}
-
-function teacherRef(context: ExamApiContext): DocumentReference {
-  return context.db.collection(TEACHERS_COLLECTION).doc(context.caller.uid);
+  const caller = await callerOf(req);
+  if (!caller) throw new ExamApiError('unauthenticated');
+  return caller;
 }
 
 export async function requireTeacher(context: ExamApiContext): Promise<void> {
-  const teacherDoc = await teacherRef(context).get();
+  const teacherDoc = await teacherRef(context.db, context.caller.uid).get();
   if (!teacherDoc.exists) throw new ExamApiError('notTeacher');
 }
 
@@ -75,7 +65,7 @@ export async function requireExaminee(context: ExamApiContext, examDoc: Document
   const courseSlug: unknown = examDoc.get('courseSlug');
   if (typeof courseSlug !== 'string' || courseSlug === '') throw new ExamApiError('notEnrolled');
   const memberRef = context.db.collection(COURSES_COLLECTION).doc(courseSlug).collection(MEMBERS_SUBCOLLECTION).doc(context.caller.uid);
-  const [memberDoc, teacherDoc] = await Promise.all([transaction.get(memberRef), transaction.get(teacherRef(context))]);
+  const [memberDoc, teacherDoc] = await Promise.all([transaction.get(memberRef), transaction.get(teacherRef(context.db, context.caller.uid))]);
   if (teacherDoc.exists) return;
   if (!memberDoc.exists || !isAssignedTo(assignmentOf(examDoc.data() ?? {}), context.caller.uid)) {
     throw new ExamApiError('notEnrolled');

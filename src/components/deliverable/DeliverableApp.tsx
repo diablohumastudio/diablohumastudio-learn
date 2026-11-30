@@ -27,6 +27,7 @@ import s from './DeliverableApp.module.css';
 import { clearStoredDraft, readStoredDraft, writeStoredDraft } from './deliverableStorage';
 import { fetchSubmission, saveSubmission, subscribeDeliverable, subscribeReview } from './deliverables';
 import { roleText, timeText } from './format';
+import TextWithImages from './TextWithImages';
 import { useTypingRecorder } from './typingSignals';
 import { useNowMs } from './useNowMs';
 
@@ -219,7 +220,7 @@ function SubmissionEditor({ deliverable, user, course, remote, review, nowMs }: 
 
       <div className={s.card}>
         <h1 className={ui.title}>{deliverable.title}</h1>
-        {deliverable.instructions !== '' && <p className={s.instructions}>{deliverable.instructions}</p>}
+        {deliverable.instructions !== '' && <TextWithImages text={deliverable.instructions} textClassName={s.instructions} />}
         {deliverable.guideUrl !== '' && (
           <a href={deliverable.guideUrl} target="_blank" rel="noopener noreferrer" className={s.guide}>
             {t.guideButton} ↗

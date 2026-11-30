@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import { assignedAccounts } from '../../data/course/assignment';
 import { memberName } from '../../data/course/types';
 import type { CourseMember } from '../../data/course/types';
+import { hasImage, withImageLine } from '../../data/deliverable/image';
 import {
   DEFAULT_DURATION_MINUTES,
   DEFAULT_MAX_SCORE,
@@ -68,6 +69,8 @@ import {
 } from './deliverables';
 import { fromDateTimeLocal, kindText, roleText, toDateTimeLocal } from './format';
 import type { DeliverableTexts } from './format';
+import ImageUploadButton from './ImageUploadButton';
+import TextWithImages from './TextWithImages';
 import TypingSignalsView, { hasSuspiciousSignals } from './TypingSignalsView';
 import { useNowMs } from './useNowMs';
 
@@ -345,6 +348,12 @@ function DraftForm({ deliverable, role, onDeleted, onCreated }: DraftFormProps) 
     }, null);
   }
 
+  /* The upload ends after an unknown while: the line goes onto the text as it is then, not as
+     it was when the button was pressed. */
+  function addInstructionsImage(uploadedImageLine: string) {
+    setDraft((current) => ({ ...current, instructions: withImageLine(current.instructions, uploadedImageLine) }));
+  }
+
   function replaceQuestion(changed: QuestionDraft) {
     setDraft({ ...draft, questions: draft.questions.map((question) => (question.id === changed.id ? changed : question)) });
   }
@@ -418,14 +427,23 @@ function DraftForm({ deliverable, role, onDeleted, onCreated }: DraftFormProps) 
         />
       </label>
 
-      <label className={ui.field}>
-        <span className={ui.label}>{t.instructionsLabel}</span>
-        <textarea
-          className={s.textarea}
-          value={draft.instructions}
-          onChange={(event) => setDraft({ ...draft, instructions: event.target.value })}
-        />
-      </label>
+      <div className={ui.field}>
+        <label className={ui.field}>
+          <span className={ui.label}>{t.instructionsLabel}</span>
+          <textarea
+            className={s.textarea}
+            value={draft.instructions}
+            onChange={(event) => setDraft({ ...draft, instructions: event.target.value })}
+          />
+        </label>
+        <ImageUploadButton onUploaded={addInstructionsImage} />
+        {hasImage(draft.instructions) && (
+          <div className={s.preview}>
+            <span className={ui.label}>{t.imagePreviewLabel}</span>
+            <TextWithImages text={draft.instructions} textClassName={s.previewText} />
+          </div>
+        )}
+      </div>
 
       {draft.kind === 'text' && (
         <div className={ui.field}>

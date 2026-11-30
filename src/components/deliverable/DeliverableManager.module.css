@@ -76,6 +76,23 @@
 }
 
 /* The native pickers follow the page's color scheme, which is dark here. */
+/* The text of the form as a student will read it, images included. */
+.preview {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+}
+
+.previewText {
+  font-size: calc(15px + var(--text-delta, 0px));
+  line-height: 1.5;
+  color: var(--ink);
+  white-space: pre-wrap;
+}
+
 .dateInput {
   composes: input from '../learn/ui.module.css';
   color-scheme: dark;

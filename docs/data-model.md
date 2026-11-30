@@ -2,12 +2,13 @@
 
 The map of everything the platform stores, read as if it were a relational database. The detail of each area (what the pages do with the data, the rules, the setup) stays in [practice.md](practice.md), [exam.md](exam.md), [deliverables.md](deliverables.md) and [courses.md](courses.md); this file only answers *what tables exist, what their keys are and which field points at which*. The rules themselves are in `firebase/firestore.rules`.
 
-## Three stores, not one
+## Four stores, not one
 
 | Store | What it holds | Where it is defined |
 |---|---|---|
 | **Firestore** | Everything below: questions, progress, homeworks, exams, deliverables, memberships, roles | Firebase console; collection names in `src/data/*/types.ts` |
 | **Firebase Auth** | The accounts: `uid`, `displayName`, `email`, sign-in method. There is no users table in Firestore; the `uid` is the key everything else hangs from | Firebase console → Authentication |
+| **Vercel Blob** | The image files a teacher uploads for the text of a deliverable. Nothing lists them: a deliverable's `instructions` holds the public address of each one, in a line `![description](https://…)` | Vercel dashboard → Storage; [deliverables.md](deliverables.md) |
 | **Code** | The courses, their classes, the slides of each class and their readings: `LEARN_COURSES` in `src/data/learn.ts`. A course, class or reading slug stored in Firestore is a foreign key into this list | Git |
 
 ## Reading Firestore as tables

@@ -1,3 +1,4 @@
+import type { ImageUploadErrorCode } from '../../data/deliverable/image';
 import { isDeliverableRunning } from '../../data/deliverable/types';
 import type { Deliverable, DeliverableKind, DeliverableRole } from '../../data/deliverable/types';
 import type { Locale } from '../../i18n/locales';
@@ -24,6 +25,15 @@ export function roleSectionText(role: DeliverableRole, t: DeliverableTexts): str
 export function kindText(kind: DeliverableKind, t: DeliverableTexts): string {
   if (kind === 'repo') return t.kindRepo;
   return kind === 'docLink' ? t.kindDocLink : t.kindText;
+}
+
+/** Why an image was not uploaded, in words the teacher can act on. */
+export function imageUploadErrorText(code: ImageUploadErrorCode, t: DeliverableTexts): string {
+  if (code === 'unsupportedType') return t.imageErrorType;
+  if (code === 'tooLarge') return t.imageErrorTooLarge;
+  if (code === 'serverNotConfigured') return t.imageErrorNotConfigured;
+  if (code === 'network') return t.imageErrorNetwork;
+  return code === 'notTeacher' ? t.notAuthorized : t.errorGeneric;
 }
 
 export function statusText(deliverable: Deliverable, nowMs: number, t: DeliverableTexts): string {

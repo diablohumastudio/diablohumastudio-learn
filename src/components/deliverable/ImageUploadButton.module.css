@@ -1,0 +1,17 @@
+.wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+/* The native control is replaced by the button, which opens it. */
+.fileInput {
+  display: none;
+}
+
+.pick {
+  composes: btnGhost from '../learn/ui.module.css';
+  padding: 8px 12px;
+  font-size: calc(13px + var(--text-delta, 0px));
+}

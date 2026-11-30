@@ -14,7 +14,9 @@
        "role": "exam",                       "homework" | "exam"; dónde se lista
        "kind": "text",                       "text" | "repo" | "docLink"; qué entrega el estudiante
        "guideUrl": "",                       enlace a la guía, o vacío
-       "instructions": "",                   texto sobre el formulario, o vacío
+       "instructions": "",                   texto sobre el formulario, o vacío; una línea que solo tenga
+                                             ![descripción](ruta/figura.svg), con la ruta relativa a
+                                             este JSON, sube esa imagen y deja en su lugar su dirección
        "questions": [                        solo kind text; cada una recibe su id al crearse
          { "text": "¿…?", "points": 1.5, "maxChars": null }
        ],
@@ -22,7 +24,11 @@
        "durationMinutes": 30,                rol exam: minutos desde que se abre
        "deadline": "2026-11-15T23:59",       rol homework: cierre en hora local, o null
        "assignedUids": []                    vacío: para todos los inscritos en el curso
-     } */
+     }
+
+   Las imágenes se guardan en Vercel Blob igual que desde el formulario (docs/deliverables.md): las
+   de mapa de bits, reducidas a 1600 px de ancho y en WebP; las SVG y GIF, tal cual. Subirlas pide
+   BLOB_STORE_ID y VERCEL_OIDC_TOKEN en .env.local y la carpeta enlazada con la CLI de Vercel. */
 const fs = require('fs');
 const path = require('path');
 const { roundScore } = require('./scoring');
@@ -39,6 +45,16 @@ const DEFAULT_MAX_SCORE = 10;
 const DEFAULT_QUESTION_POINTS = 1;
 const DEFAULT_DURATION_MINUTES = 90;
 const QUESTION_ID_LENGTH = 6;
+/* Los mismos valores que la ruta de subida (src/pages/api/deliverable/image.ts). */
+const IMAGE_FOLDER = 'deliverables';
+const IMAGE_MAX_WIDTH = 1600;
+const OPTIMIZED_FORMAT = 'webp';
+const OPTIMIZED_QUALITY = 80;
+const OPTIMIZED_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp', '.avif'];
+const UNTOUCHED_CONTENT_TYPES = { '.svg': 'image/svg+xml', '.gif': 'image/gif' };
+const IMAGE_LINE_PATTERN = /^!\[([^\]]*)\]\(([^)\s]+)\)$/;
+const DEFAULT_BASE_NAME = 'image';
+const BASE_NAME_MAX_LENGTH = 60;
 
 const args = process.argv.slice(2);
 const jsonPath = args.find((arg) => !arg.startsWith('--'));
@@ -88,6 +104,71 @@ function questionsOf(input) {
   });
 }
 
+/* Las líneas de imagen del texto cuya dirección es un archivo de este equipo: las que ya apuntan a
+   una dirección https se dejan como están. */
+function localImagesOf(text, baseDir) {
+  const localImages = [];
+  text.split('\n').forEach((line, lineIndex) => {
+    const imageMatch = IMAGE_LINE_PATTERN.exec(line.trim());
+    if (!imageMatch || imageMatch[2].startsWith('https://')) return;
+    if (/^[a-z]+:/i.test(imageMatch[2])) fail(`La imagen debe ser una dirección https o un archivo local: ${imageMatch[2]}`);
+    const filePath = path.resolve(baseDir, imageMatch[2]);
+    const extension = path.extname(filePath).toLowerCase();
+    if (!fs.existsSync(filePath)) fail(`No existe la imagen: ${filePath}`);
+    if (!OPTIMIZED_EXTENSIONS.includes(extension) && !UNTOUCHED_CONTENT_TYPES[extension]) {
+      fail(`Formato de imagen no admitido (PNG, JPG, WebP, AVIF, GIF o SVG): ${filePath}`);
+    }
+    localImages.push({ lineIndex, description: imageMatch[1], filePath, extension });
+  });
+  return localImages;
+}
+
+function baseNameOf(filePath) {
+  const baseName = path
+    .basename(filePath, path.extname(filePath))
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, BASE_NAME_MAX_LENGTH);
+  return baseName === '' ? DEFAULT_BASE_NAME : baseName;
+}
+
+async function storedImageUrl(localImage) {
+  const { put, putImage } = projectRequire('@vercel/blob');
+  const image = fs.readFileSync(localImage.filePath);
+  const baseName = baseNameOf(localImage.filePath);
+  const untouchedContentType = UNTOUCHED_CONTENT_TYPES[localImage.extension];
+  if (untouchedContentType) {
+    const stored = await put(`${IMAGE_FOLDER}/${baseName}${localImage.extension}`, image, {
+      access: 'public',
+      addRandomSuffix: true,
+      contentType: untouchedContentType,
+    });
+    return stored.url;
+  }
+  const stored = await putImage(`${IMAGE_FOLDER}/${baseName}.${OPTIMIZED_FORMAT}`, image, {
+    access: 'public',
+    addRandomSuffix: true,
+    optimizeImage: { width: IMAGE_MAX_WIDTH, quality: OPTIMIZED_QUALITY, format: OPTIMIZED_FORMAT },
+  });
+  return stored.url;
+}
+
+/* El texto con cada imagen local ya subida y su línea apuntando a la dirección guardada. */
+async function withUploadedImages(text, localImages) {
+  if (localImages.length === 0) return text;
+  if (!process.env.BLOB_STORE_ID) fail('Falta BLOB_STORE_ID en .env.local para subir las imágenes (ver docs/deliverables.md).');
+  const lines = text.split('\n');
+  for (const localImage of localImages) {
+    const url = await storedImageUrl(localImage);
+    lines[localImage.lineIndex] = `![${localImage.description}](${url})`;
+    console.log(`  Imagen subida: ${path.basename(localImage.filePath)} → ${url}`);
+  }
+  return lines.join('\n');
+}
+
 function deadlineOf(input) {
   if (input.role !== 'homework' || input.deadline === undefined || input.deadline === null) return null;
   const ms = new Date(input.deadline).getTime();
@@ -133,13 +214,16 @@ function documentOf(input) {
 (async () => {
   const input = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
   const document = documentOf(input);
+  const localImages = localImagesOf(document.instructions, path.dirname(path.resolve(jsonPath)));
   console.log(`${document.role === 'exam' ? 'Lección' : 'Deber'} de entrega «${document.title}» · ${document.courseSlug} · ${document.kind}`);
   document.questions.forEach((question, index) => console.log(`  ${index + 1}. (${question.points} pts) ${question.text}`));
   console.log(`  Nota máxima ${document.maxScore}${document.role === 'exam' ? ` · ${document.durationMinutes} minutos` : ''}`);
+  localImages.forEach((localImage) => console.log(`  Imagen por subir: ${localImage.filePath}`));
   if (dryRun) {
-    console.log('[dry-run] No se escribió nada.');
+    console.log('[dry-run] No se escribió ni se subió nada.');
     process.exit(0);
   }
+  document.instructions = await withUploadedImages(document.instructions, localImages);
   const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT.replace(/\r?\n/g, '\\n'));
   const db = getFirestore(initializeApp({ credential: cert(serviceAccount) }));
   const created = await db.collection('deliverables').add(document);

@@ -1,0 +1,9 @@
+/* The figures are drawn for a white page (the course's Word and PDF guides), so a transparent
+   one would lose its dark lines on the dark panel. */
+.image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+  background: #fff;
+}
