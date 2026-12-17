@@ -16,12 +16,22 @@
      reviews.json           plantilla con un objeto por estudiante que lee import-reviews.js: en las
                             entregas de texto, una lista `answers` con nota y comentario por pregunta
                             (las de opción múltiple sin revisar llegan con su nota ya calculada)
-                            (la total se suma); en las de enlace, `score` y `comment`
+                            (la total se suma); en las de enlace y de fotos, `score` y `comment`
    Con --clone, en las entregas de tipo repo clona cada enlace (sin descargar LFS) en repos/<estudiante>/
-   y guarda commits.md con el historial y los diffs de los archivos de texto por commit. */
+   y guarda commits.md con el historial y los diffs de los archivos de texto por commit.
+
+   En las entregas de fotos, además:
+     entrega.md             lleva la rúbrica y el texto de referencia: no es para estudiantes
+     fotos/<estudiante>/    las fotos, bajadas del Drive del docente (pide el permiso de drive-auth.js
+                            en .env.local; sin él avisa y no las baja)
+     proposals.json         plantilla con un objeto por estudiante que lee import-proposals.js: por
+                            cada foto, `transcription`; y `score`, `criteria` (nombre, nota, máximo y
+                            razón de cada criterio de la rúbrica), `comment` (para el estudiante) y
+                            `teacherNotes` (solo para el docente). Lo ya propuesto llega relleno */
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const { readFile, storedAccessToken } = require('./drive');
 const { choiceScore, maxScoreOf, questionsOf } = require('./scoring');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
@@ -31,6 +41,8 @@ const { cert, initializeApp } = projectRequire('firebase-admin/app');
 const { getFirestore } = projectRequire('firebase-admin/firestore');
 
 const GRACE_MS = 60_000;
+const PHOTOS_DIR_NAME = 'fotos';
+const BYTES_PER_KB = 1024;
 const TEXT_DIFF_PATTERNS = ['*.wwu', '*.wproj', '*.ini', '*.md', '*.txt', '*.json', '*.cpp', '*.h', '*.cs', '.gitignore', '.gitattributes'];
 
 const args = process.argv.slice(2);
@@ -84,7 +96,7 @@ function optionLines(question, answerKey, chosenOptionId) {
   });
 }
 
-function deliverableMarkdown(deliverable, answerKey) {
+function deliverableMarkdown(deliverable, answerKey, gradingGuide) {
   const lines = [`# ${deliverable.title}`, ''];
   lines.push(`- Id: ${deliverableId}`);
   lines.push(`- Curso: ${deliverable.courseSlug}`);
@@ -101,7 +113,30 @@ function deliverableMarkdown(deliverable, answerKey) {
       if (question.type === 'choice') lines.push(...optionLines(question, answerKey, undefined).map((line) => `   ${line}`));
     });
   }
+  if (deliverable.kind === 'photos') {
+    lines.push('', '## Rúbrica', '', gradingGuide.rubric || '_Sin rúbrica_');
+    lines.push('', '## Texto de referencia', '', gradingGuide.referenceText || '_Sin texto de referencia_');
+  }
   return lines.join('\n') + '\n';
+}
+
+/* Las fotos que la entrega lista, en el orden en que llegaron. */
+function photosOf(submission) {
+  return Array.isArray(submission.photos) ? submission.photos.filter((photo) => photo && typeof photo.id === 'string') : [];
+}
+
+/* Dónde queda cada foto dentro de la carpeta de la exportación. */
+function photoRelativePath(studentFileName, photo) {
+  return path.join(PHOTOS_DIR_NAME, studentFileName, photo.name);
+}
+
+function photoLines(submission, studentFileName) {
+  const photos = photosOf(submission);
+  if (photos.length === 0) return ['_Sin fotos_'];
+  return photos.map((photo, index) => {
+    const uploadedAt = photo.uploadedAtMs ? new Date(photo.uploadedAtMs).toISOString() : '-';
+    return `${index + 1}. ${photoRelativePath(studentFileName, photo)} · ${Math.round(photo.sizeBytes / BYTES_PER_KB)} KB · subida ${uploadedAt}`;
+  });
 }
 
 function signalsMarkdown(typing, questions) {
@@ -118,7 +153,7 @@ function signalsMarkdown(typing, questions) {
   return lines;
 }
 
-function submissionMarkdown(deliverable, submission, answerKey) {
+function submissionMarkdown(deliverable, submission, answerKey, studentFileName) {
   const name = submission.displayName || submission.email || submission.uid;
   const savedAtMs = millis(submission.savedAt);
   const closesAtMs = millis(deliverable.closesAt);
@@ -140,6 +175,8 @@ function submissionMarkdown(deliverable, submission, answerKey) {
       lines.push(answer.trim() === '' ? '_Sin respuesta_' : answer);
     });
     lines.push(...signalsMarkdown(submission.typing, questions));
+  } else if (deliverable.kind === 'photos') {
+    lines.push('', '## Fotos', '', ...photoLines(submission, studentFileName));
   } else {
     lines.push('', '## Enlace', '', submission.url || '_Sin enlace_');
   }
@@ -171,6 +208,39 @@ function reviewTemplate(deliverable, submission, review, answerKey) {
     }));
   }
   return entry;
+}
+
+/* Un objeto de proposals.json por estudiante, con lo ya propuesto si lo hay: lo que se leyó en cada
+   foto, la nota con su desglose por criterio, el comentario para el estudiante y las notas para el
+   docente. Lo rellena una sesión y lo escribe import-proposals.js. */
+function proposalTemplate(deliverable, submission, proposal, studentFileName) {
+  const transcriptions = proposal.transcriptions || {};
+  return {
+    uid: submission.uid,
+    displayName: submission.displayName || '',
+    email: submission.email || '',
+    photos: photosOf(submission).map((photo) => ({
+      photoId: photo.id,
+      file: photoRelativePath(studentFileName, photo),
+      transcription: transcriptions[photo.id] || '',
+    })),
+    score: typeof proposal.score === 'number' ? proposal.score : null,
+    maxScore: maxScoreOf(deliverable),
+    criteria: Array.isArray(proposal.criteria) ? proposal.criteria : [],
+    comment: proposal.comment || '',
+    teacherNotes: proposal.teacherNotes || '',
+  };
+}
+
+/* Baja las fotos de un estudiante a su carpeta de la exportación. Una que ya está ahí no se baja
+   otra vez: una foto no cambia bajo su id. */
+async function downloadPhotos(driveAccessToken, submission, outDir, studentFileName) {
+  for (const photo of photosOf(submission)) {
+    const photoPath = path.join(outDir, photoRelativePath(studentFileName, photo));
+    if (fs.existsSync(photoPath)) continue;
+    fs.mkdirSync(path.dirname(photoPath), { recursive: true });
+    fs.writeFileSync(photoPath, (await readFile(driveAccessToken, photo.id)).bytes);
+  }
 }
 
 function cloneRepo(url, targetDir) {
@@ -210,23 +280,34 @@ function commitsMarkdown(repoDir, repoUrl, branch) {
   const deliverable = deliverableSnapshot.data();
   const answerKeySnapshot = await deliverableSnapshot.ref.collection('private').doc('answerKey').get();
   const answerKey = (answerKeySnapshot.exists && answerKeySnapshot.data().correctOptionIds) || {};
+  const isPhotos = deliverable.kind === 'photos';
+  const gradingGuide = (isPhotos && (await deliverableSnapshot.ref.collection('private').doc('gradingGuide').get()).data()) || {};
   const submissionsSnapshot = await db.collection('deliverables').doc(deliverableId).collection('submissions').get();
   const reviewsSnapshot = await db.collection('deliverables').doc(deliverableId).collection('reviews').get();
   const reviews = new Map(reviewsSnapshot.docs.map((doc) => [doc.id, doc.data()]));
+  const proposalsSnapshot = isPhotos ? await deliverableSnapshot.ref.collection('proposals').get() : { docs: [] };
+  const proposals = new Map(proposalsSnapshot.docs.map((doc) => [doc.id, doc.data()]));
+  const driveAccessToken = isPhotos ? await storedAccessToken() : null;
+  if (isPhotos && driveAccessToken === null) {
+    console.error('Sin permiso de Drive en .env.local (deliverables/scripts/drive-auth.js): las fotos no se bajan.');
+  }
   const today = new Date().toISOString().slice(0, 10);
   const outDir = path.resolve(outArg || path.join(repoRoot, 'deliverables', 'exports', `${today}_${slug(deliverable.title)}`));
   fs.mkdirSync(outDir, { recursive: true });
-  fs.writeFileSync(path.join(outDir, 'entrega.md'), deliverableMarkdown(deliverable, answerKey));
+  fs.writeFileSync(path.join(outDir, 'entrega.md'), deliverableMarkdown(deliverable, answerKey, gradingGuide));
 
   const template = [];
+  const proposalsTemplate = [];
   const usedNames = new Set();
   for (const doc of submissionsSnapshot.docs) {
     const submission = { uid: doc.id, ...doc.data() };
     let fileName = slug(submission.displayName || submission.email || submission.uid);
     while (usedNames.has(fileName)) fileName += '_';
     usedNames.add(fileName);
-    fs.writeFileSync(path.join(outDir, `${fileName}.md`), submissionMarkdown(deliverable, submission, answerKey));
+    fs.writeFileSync(path.join(outDir, `${fileName}.md`), submissionMarkdown(deliverable, submission, answerKey, fileName));
     template.push(reviewTemplate(deliverable, submission, reviews.get(doc.id) || {}, answerKey));
+    if (isPhotos) proposalsTemplate.push(proposalTemplate(deliverable, submission, proposals.get(doc.id) || {}, fileName));
+    if (driveAccessToken !== null) await downloadPhotos(driveAccessToken, submission, outDir, fileName);
     if (clone && deliverable.kind === 'repo' && submission.url) {
       const repoDir = path.join(outDir, 'repos', fileName);
       try {
@@ -238,7 +319,8 @@ function commitsMarkdown(repoDir, repoUrl, branch) {
     }
   }
   fs.writeFileSync(path.join(outDir, 'reviews.json'), JSON.stringify(template, null, 2) + '\n');
-  console.log(`${outDir}: ${submissionsSnapshot.size} entregas, ${reviews.size} ya revisadas`);
+  if (isPhotos) fs.writeFileSync(path.join(outDir, 'proposals.json'), JSON.stringify(proposalsTemplate, null, 2) + '\n');
+  console.log(`${outDir}: ${submissionsSnapshot.size} entregas, ${reviews.size} ya revisadas${isPhotos ? `, ${proposals.size} con propuesta` : ''}`);
   process.exit(0);
 })().catch((error) => {
   console.error('La exportación falló:', error.message);

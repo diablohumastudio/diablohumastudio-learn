@@ -100,6 +100,25 @@ async function readFile(accessToken, fileId) {
   };
 }
 
+/* Cambia el contenido de un archivo que ya existe y le deja su id, su nombre y su carpeta.
+   `content`: { contentType, bytes }. */
+async function replaceFileContent(accessToken, fileId, content) {
+  const response = await driveFetch(accessToken, `${UPLOAD_URL}/${encodeURIComponent(fileId)}?uploadType=media`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': content.contentType },
+    body: content.bytes,
+  });
+  await requireOk(response, 'cambiar el contenido del archivo');
+}
+
+/* El token de acceso con lo guardado en .env.local, o null si este equipo no tiene el permiso de
+   Drive (deliverables/scripts/drive-auth.js). */
+async function storedAccessToken() {
+  const client = driveClientFromEnv();
+  const refreshToken = process.env[DRIVE_ENV.refreshToken];
+  return client && refreshToken ? accessTokenOf(client, refreshToken) : null;
+}
+
 /* A la papelera de Drive, de donde el docente todavía puede recuperarlo durante 30 días. */
 async function trashFile(accessToken, fileId) {
   const response = await driveFetch(accessToken, fileUrl(fileId), {
@@ -118,6 +137,8 @@ module.exports = {
   createFolder,
   driveClientFromEnv,
   readFile,
+  replaceFileContent,
+  storedAccessToken,
   tokensFor,
   trashFile,
   usableFolderName,
