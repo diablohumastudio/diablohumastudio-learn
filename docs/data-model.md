@@ -207,7 +207,7 @@ The texts are frozen in the row, so a replay stays exact after the bank is edite
 
 | Key | Fields | Written by | Read by |
 |---|---|---|---|
-| (`id`, `uid`) | `transcriptions {photoId: text}`, `score \| null`, `maxScore`, `criteria[] {name, score \| null, maxScore \| null, reason}`, `comment`, `teacherNotes`, `scoredPhotoIds[]`, `source 'session' \| 'api'`, `model`, `proposedAt`, `summaryFileId` (the Markdown summary left in the student's Drive folder) | the import script and the API routes (admin SDK); deleted by a teacher's browser along with the deliverable; exists only for a photo deliverable | teachers, never a student |
+| (`id`, `uid`) | `transcriptions {photoId: text}`, `score \| null`, `maxScore`, `criteria[] {name, score \| null, maxScore \| null, reason}`, `comment`, `teacherNotes`, `scoredPhotoIds[]`, `source 'session' \| 'api'`, `model`, `proposedAt`, `summaryFileId` (the Markdown summary left in the student's Drive folder), `uploadTranscriptionCount` | the import script and the API routes (admin SDK); deleted by a teacher's browser along with the deliverable; exists only for a photo deliverable | teachers, never a student |
 
 ## Relations
 

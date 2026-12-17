@@ -1,6 +1,7 @@
+import { waitUntil } from '@vercel/functions';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { FieldValue } from 'firebase-admin/firestore';
-import type { Firestore } from 'firebase-admin/firestore';
+import type { DocumentSnapshot, Firestore } from 'firebase-admin/firestore';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import {
   PHOTO_CONTENT_TYPE,
@@ -28,6 +29,8 @@ import {
 import { createDriveFile, isDriveConfigured, readDriveFile, trashDriveFile } from '../../../lib/drive';
 import type { DriveFileContent } from '../../../lib/drive';
 import { getAdminDb, isFirebaseAdminConfigured } from '../../../lib/firebaseAdmin';
+import { isAiConfigured, transcribedPhoto } from '../../../lib/proposalAi';
+import { refreshSummaryFile, reservedUploadTranscription, storeTranscription } from '../../../lib/proposalStore';
 
 /* The photos of a photo deliverable (docs/deliverables.md). They are files in the teacher's
    Google Drive, in `<deliverable>/<student>/`, and the submission lists them: this route is the
@@ -35,10 +38,12 @@ import { getAdminDb, isFirebaseAdminConfigured } from '../../../lib/firebaseAdmi
      POST    the body is one photo, already scaled down and encoded as JPEG by the browser
      DELETE  takes a photo off the submission and sends its file to Drive's trash
      GET     the bytes of a photo, for its owner and for teachers
-   POST and DELETE answer the submission's photos as they are afterwards. */
+   POST and DELETE answer the submission's photos as they are afterwards. With a key for Claude's
+   API on the server, POST also has the photo transcribed once it has answered. */
 
 // POST: the body is the file itself, not JSON. GET: a photo may weigh as much as the upload limit.
-export const config = { api: { bodyParser: false, responseLimit: '5mb' } };
+// The seconds are for the transcription, which runs after the answer and counts against them.
+export const config = { api: { bodyParser: false, responseLimit: '5mb' }, maxDuration: 120 };
 
 const JPEG_FIRST_BYTES: readonly number[] = [0xff, 0xd8, 0xff];
 const PHOTO_NAME_PREFIX: string = 'foto-';
@@ -123,6 +128,21 @@ async function submissionWithoutPhoto(db: Firestore, deliverableId: string, stud
   });
 }
 
+/** Has Claude read a photo that was just stored, and keeps the text for the teacher: in the
+    proposal and in the summary file of the student's folder. It runs after the upload answered,
+    so a failure here is logged and costs the student nothing: the teacher's page can still ask
+    for the text later. */
+async function transcribeUploadedPhoto(db: Firestore, deliverableDoc: DocumentSnapshot, uid: string, photo: SubmissionPhoto, bytes: Buffer): Promise<void> {
+  try {
+    if (!(await reservedUploadTranscription(db, deliverableDoc.id, uid))) return;
+    const transcription = await transcribedPhoto({ bytes, contentType: PHOTO_CONTENT_TYPE });
+    await storeTranscription(db, deliverableDoc.id, uid, photo.id, transcription.value);
+    await refreshSummaryFile(db, deliverableDoc, uid);
+  } catch (error) {
+    console.error('Could not transcribe an uploaded photo', error);
+  }
+}
+
 async function uploadPhoto(req: NextApiRequest, db: Firestore, student: DecodedIdToken): Promise<SubmissionPhoto[]> {
   const deliverableId = requiredDocId(req, PHOTO_DELIVERABLE_PARAM);
   const deliverableDoc = await submittablePhotoDeliverable(db, deliverableId, student);
@@ -133,13 +153,17 @@ async function uploadPhoto(req: NextApiRequest, db: Firestore, student: DecodedI
   const name = nextPhotoName(storedPhotos);
   const fileId = await createDriveFile({ folderId, name, contentType: PHOTO_CONTENT_TYPE, bytes });
   const addedPhoto: SubmissionPhoto = { id: fileId, name, sizeBytes: bytes.length, uploadedAtMs: Date.now() };
+  let photos: SubmissionPhoto[];
   try {
-    return await submissionWithAddedPhoto(db, deliverableId, student, folderId, addedPhoto);
+    photos = await submissionWithAddedPhoto(db, deliverableId, student, folderId, addedPhoto);
   } catch (error) {
     // The file is stored and no submission lists it: nobody would ever see it on the platform.
     await trashDriveFile(fileId).catch((trashError) => console.error('Could not trash an unlisted photo', trashError));
     throw error;
   }
+  // Not awaited: the student's next photo does not wait for Claude to read this one.
+  if (isAiConfigured()) waitUntil(transcribeUploadedPhoto(db, deliverableDoc, student.uid, addedPhoto, bytes));
+  return photos;
 }
 
 async function removePhoto(req: NextApiRequest, db: Firestore, student: DecodedIdToken): Promise<SubmissionPhoto[]> {

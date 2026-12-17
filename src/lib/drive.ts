@@ -121,6 +121,15 @@ export async function readDriveFile(fileId: string): Promise<DriveFileContent> {
   };
 }
 
+/** Changes what a file holds and leaves its id, its name and its folder as they are. */
+export async function replaceDriveFileContent(fileId: string, content: DriveFileContent): Promise<void> {
+  await driveFetch(`${UPLOAD_URL}/${encodeURIComponent(fileId)}?uploadType=media`, 'replace the content of a file', {
+    method: 'PATCH',
+    headers: { 'Content-Type': content.contentType },
+    body: new Uint8Array(content.bytes),
+  });
+}
+
 /** Moves a file to the Drive's trash, where the teacher can still recover it for 30 days. */
 export async function trashDriveFile(fileId: string): Promise<void> {
   await driveFetch(fileUrl(fileId), 'trash a file', {
