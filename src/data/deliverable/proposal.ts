@@ -5,6 +5,11 @@ import type { SubmissionPhoto } from './types';
    only teachers read it, and the student sees nothing until a teacher saves a review. Shared by
    the browser and the API routes, so it holds no Firebase types. */
 
+/** The route a teacher's page asks for a proposal through (src/pages/api/deliverable/propose.ts). */
+export const DELIVERABLE_PROPOSE_API_PATH: string = '/api/deliverable/propose';
+export const PROPOSE_DELIVERABLE_PARAM: string = 'deliverable';
+export const PROPOSE_STUDENT_PARAM: string = 'uid';
+
 /** Who made a proposal: a Claude Code session, through the scripts, or the platform, through the API. */
 export const PROPOSAL_SOURCES = ['session', 'api'] as const;
 export type ProposalSource = (typeof PROPOSAL_SOURCES)[number];

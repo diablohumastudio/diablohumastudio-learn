@@ -39,7 +39,8 @@ export function imageUploadErrorText(code: ImageUploadErrorCode, t: DeliverableT
   return code === 'notTeacher' ? t.notAuthorized : t.errorGeneric;
 }
 
-/** Why a photo was not uploaded, removed or shown, in words the student can act on. */
+/** Why a deliverable route refused (a photo not uploaded, removed or shown; a proposal not made),
+    in words whoever asked can act on. */
 export function apiErrorText(code: DeliverableApiErrorCode, t: DeliverableTexts): string {
   const textByCode: Partial<Record<DeliverableApiErrorCode, string>> = {
     notEnrolled: t.photoErrorNotEnrolled,
@@ -51,6 +52,11 @@ export function apiErrorText(code: DeliverableApiErrorCode, t: DeliverableTexts)
     serverNotConfigured: t.photoErrorNotConfigured,
     driveFailed: t.photoErrorDrive,
     network: t.photoErrorNetwork,
+    forbidden: t.notAuthorized,
+    noPhotos: t.proposalErrorNoPhotos,
+    aiNotConfigured: t.proposalErrorNotConfigured,
+    aiRefused: t.proposalErrorRefused,
+    aiFailed: t.proposalErrorFailed,
   };
   return textByCode[code] ?? t.errorGeneric;
 }

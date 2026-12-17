@@ -12,7 +12,8 @@ import type { SubmissionPhoto } from '../../data/deliverable/types';
 import { getFirebaseAuth } from '../../lib/firebase';
 
 /* The browser's side of the photo route (src/pages/api/deliverable/photo.ts): it prepares each
-   photo before sending it, and reads a stored one with the account's token. */
+   photo before sending it, and reads a stored one with the account's token. The request made as
+   the signed-in account is shared with the proposal route's side (proposalRequest.ts). */
 
 /** Tried from the best down, until the photo fits in what the route takes. */
 const JPEG_QUALITIES: readonly number[] = [0.85, 0.7, 0.55];
@@ -80,7 +81,7 @@ async function photoForUpload(file: File): Promise<Blob> {
 
 /** The answer of the route to a request made as the signed-in account; an answer that is not a
     success becomes the error it names. */
-async function authorizedFetch(address: string, init: RequestInit = {}): Promise<Response> {
+export async function authorizedFetch(address: string, init: RequestInit = {}): Promise<Response> {
   const user = getFirebaseAuth().currentUser;
   let response: Response;
   if (!user) throw new DeliverableRequestError('unauthenticated');

@@ -22,8 +22,9 @@ export const PHOTO_FILE_EXTENSION: string = 'jpg';
     the deliverable's `private` subcollection, which no student reads. */
 export const DRIVE_FOLDERS_DOC_ID: string = 'drive';
 
-/** `network` only exists in the browser: the request never reached the route. `unreadable` too:
-    the browser could not decode the file it was given. */
+/** What the deliverable routes answer when they refuse: the photo route and the one that asks
+    Claude for a proposal. `network` only exists in the browser: the request never reached the
+    route. `unreadable` too: the browser could not decode the file it was given. */
 export type DeliverableApiErrorCode =
   | 'unauthenticated'
   | 'forbidden'
@@ -36,6 +37,10 @@ export type DeliverableApiErrorCode =
   | 'notFound'
   | 'serverNotConfigured'
   | 'driveFailed'
+  | 'noPhotos'
+  | 'aiNotConfigured'
+  | 'aiRefused'
+  | 'aiFailed'
   | 'unreadable'
   | 'network'
   | 'internal';

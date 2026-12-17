@@ -200,6 +200,15 @@ const en = {
   proposalComment: 'Comment proposed for the student',
   proposalPrefillNotice:
     'The score and the comment below come from the proposal and are not saved. The student sees nothing until you save the review.',
+  requestProposal: 'Ask for a proposal',
+  repeatProposal: 'Ask for it again',
+  requestingProposal: 'Reading the photos and proposing… It can take a minute or two.',
+  proposalRoundProgress: 'Proposing scores: {done} of {total}…',
+  proposalErrorNoPhotos: 'This submission has no photos to propose a score from.',
+  proposalErrorNotConfigured:
+    'This server has no key for Claude: the proposals are made in a session, with the scripts (see docs/deliverables.md).',
+  proposalErrorRefused: 'Claude declined to read this submission. Grade it by eye, or make its proposal in a session.',
+  proposalErrorFailed: 'Claude could not answer. Try again in a moment.',
 
   signalsTitle: 'Typing signals',
   signalPasteAttempts: 'Paste attempts',
@@ -417,6 +426,15 @@ const es: Record<keyof typeof en, string> = {
   proposalComment: 'Comentario propuesto para el estudiante',
   proposalPrefillNotice:
     'La nota y el comentario de abajo vienen de la propuesta y no están guardados. El estudiante no ve nada hasta que guardes la revisión.',
+  requestProposal: 'Pedir propuesta',
+  repeatProposal: 'Pedirla de nuevo',
+  requestingProposal: 'Leyendo las fotos y proponiendo… Puede tardar uno o dos minutos.',
+  proposalRoundProgress: 'Proponiendo notas: {done} de {total}…',
+  proposalErrorNoPhotos: 'Esta entrega no tiene fotos con las que proponer una nota.',
+  proposalErrorNotConfigured:
+    'Este servidor no tiene clave de Claude: las propuestas se hacen en una sesión, con los scripts (ver docs/deliverables.md).',
+  proposalErrorRefused: 'Claude se negó a leer esta entrega. Califícala a ojo, o haz su propuesta en una sesión.',
+  proposalErrorFailed: 'Claude no pudo responder. Intenta de nuevo en un momento.',
 
   signalsTitle: 'Señales de escritura',
   signalPasteAttempts: 'Intentos de pegar',

@@ -87,11 +87,12 @@ import {
   subscribeSubmissions,
   updateDeliverable,
 } from './deliverables';
-import { fromDateTimeLocal, kindText, roleText, toDateTimeLocal } from './format';
+import { apiErrorText, fromDateTimeLocal, kindText, roleText, toDateTimeLocal } from './format';
 import type { DeliverableTexts } from './format';
 import GradingGuideEditor, { GradingGuideFields, useStoredGradingGuide } from './GradingGuideEditor';
 import ImageUploadButton from './ImageUploadButton';
 import ProposalPanel, { TranscribedPhotos } from './ProposalPanel';
+import { useProposalRound } from './proposalRequest';
 import TextWithImages from './TextWithImages';
 import TypingSignalsView, { hasSuspiciousSignals } from './TypingSignalsView';
 import { useNowMs } from './useNowMs';
@@ -1125,7 +1126,7 @@ function SubmissionReview({ deliverable, submission, review, proposal, onBack }:
       {deliverable.kind === 'photos' && (
         <>
           <TranscribedPhotos deliverableId={deliverable.id} submission={submission} proposal={proposal} />
-          <ProposalPanel submission={submission} proposal={proposal} />
+          <ProposalPanel deliverableId={deliverable.id} submission={submission} proposal={proposal} />
         </>
       )}
 
@@ -1205,16 +1206,30 @@ function OpenedDeliverable({ deliverable, reviewUid, onOpenSubmission, onCloseSu
   const members = useCourseMembers(deliverable.courseSlug);
   const [submissions, setSubmissions] = useState<Submission[]>([]);
   const [submissionsLoaded, setSubmissionsLoaded] = useState(false);
-  const [reviews, setReviews] = useState<Review[]>([]);
-  const [proposals, setProposals] = useState<Proposal[]>([]);
+  const [reviews, setReviews] = useState<Review[] | null>(null);
+  const [proposals, setProposals] = useState<Proposal[] | null>(null);
   const isPhotos = deliverable.kind === 'photos';
   const [closeValue, setCloseValue] = useState(() => toDateTimeLocal(deliverable.closesAtMs ?? Date.now()));
   const [confirming, setConfirming] = useState<'close' | 'delete' | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const reviewedSubmission = submissions.find((submission) => submission.uid === reviewUid);
-  const reviewOf = (uid: string) => reviews.find((review) => review.uid === uid);
-  const proposalOf = (uid: string) => proposals.find((proposal) => proposal.uid === uid) ?? null;
+  const reviewOf = (uid: string) => reviews?.find((review) => review.uid === uid);
+  const proposalOf = (uid: string) => proposals?.find((proposal) => proposal.uid === uid) ?? null;
+  /* Once a photo deliverable is over, the students whose proposal the page asks for by itself:
+     those with photos, no review yet and no score proposed from the photos they have now. Null
+     while it runs, or while the page has not loaded what it needs to tell. */
+  const uidsAwaitingProposal = useMemo(() => {
+    if (!isPhotos || running || !submissionsLoaded || reviews === null || proposals === null) return null;
+    return submissions
+      .filter((submission) => submission.photos.length > 0 && !reviews.some((review) => review.uid === submission.uid))
+      .filter((submission) => {
+        const proposal = proposals.find((candidate) => candidate.uid === submission.uid) ?? null;
+        return !hasProposedScore(proposal) || !isProposalCurrent(proposal, submission.photos);
+      })
+      .map((submission) => submission.uid);
+  }, [isPhotos, running, submissionsLoaded, submissions, reviews, proposals]);
+  const proposalRound = useProposalRound(deliverable.id, uidsAwaitingProposal);
   const roster = useMemo(() => rosterOf(deliverable, members, submissions), [deliverable, members, submissions]);
 
   // Close now and a saved change move the close: the field follows it.
@@ -1375,6 +1390,17 @@ function OpenedDeliverable({ deliverable, reviewUid, onOpenSubmission, onCloseSu
       )}
 
       {isPhotos && <GradingGuideEditor deliverableId={deliverable.id} />}
+      {proposalRound.progress && (
+        <span className={ui.mono}>
+          {t.proposalRoundProgress
+            .replace('{done}', String(proposalRound.progress.doneCount + 1))
+            .replace('{total}', String(proposalRound.progress.totalCount))}
+        </span>
+      )}
+      {proposalRound.errorCode && (
+        // No key for Claude is a way of working, not a failure: it is said without the red.
+        <p className={proposalRound.errorCode === 'aiNotConfigured' ? ui.mono : ui.error}>{apiErrorText(proposalRound.errorCode, t)}</p>
+      )}
 
       <div className={s.card}>
         {roster.length === 0 ? (

@@ -97,3 +97,14 @@
   flex-direction: column;
   gap: 6px;
 }
+
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+}
+
+.request {
+  composes: btn from '../learn/ui.module.css';
+}

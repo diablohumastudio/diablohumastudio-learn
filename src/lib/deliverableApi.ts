@@ -1,3 +1,4 @@
+import Anthropic from '@anthropic-ai/sdk';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import type { DocumentReference, DocumentSnapshot, Firestore } from 'firebase-admin/firestore';
 import type { NextApiRequest } from 'next';
@@ -9,6 +10,7 @@ import { DELIVERABLES_COLLECTION, PRIVATE_SUBCOLLECTION, SUBMISSIONS_SUBCOLLECTI
 import type { SubmissionPhoto } from '../data/deliverable/types';
 import { callerOf, teacherRef } from './apiAuth';
 import { DriveError, createDriveFolder, driveRootFolderId, trashDriveFile } from './drive';
+import { AiOutputError, AiRefusedError } from './proposalAi';
 
 /* What the deliverable API routes share. Server only: the routes write with the admin SDK, which
    skips the Firestore rules, so who may do what is checked here. See docs/deliverables.md. */
@@ -27,6 +29,10 @@ const STATUS_BY_ERROR: Record<RouteErrorCode, number> = {
   notFound: 404,
   serverNotConfigured: 503,
   driveFailed: 502,
+  noPhotos: 409,
+  aiNotConfigured: 503,
+  aiRefused: 422,
+  aiFailed: 502,
   internal: 500,
 };
 const FOLDER_NAME_MAX_LENGTH: number = 120;
@@ -43,12 +49,20 @@ export class DeliverableApiError extends Error {
   }
 }
 
-/** The error a route answers with, and its HTTP status. A refusal by Drive is not a bug of the
-    route, so it gets its own code; anything unexpected is logged. */
+/** What went wrong outside the route's own checks: Drive or Claude refusing or failing is not a
+    bug of the route, so each gets its own code. */
+function outsideErrorCodeOf(error: unknown): RouteErrorCode {
+  if (error instanceof DriveError) return 'driveFailed';
+  if (error instanceof AiRefusedError) return 'aiRefused';
+  if (error instanceof AiOutputError || error instanceof Anthropic.APIError) return 'aiFailed';
+  return 'internal';
+}
+
+/** The error a route answers with, and its HTTP status. Anything the route did not decide itself is logged. */
 export function routeErrorOf(error: unknown, routeName: string): { code: RouteErrorCode; status: number } {
   if (error instanceof DeliverableApiError) return { code: error.code, status: STATUS_BY_ERROR[error.code] };
   console.error(`${routeName} failed`, error);
-  const code: RouteErrorCode = error instanceof DriveError ? 'driveFailed' : 'internal';
+  const code = outsideErrorCodeOf(error);
   return { code, status: STATUS_BY_ERROR[code] };
 }
 

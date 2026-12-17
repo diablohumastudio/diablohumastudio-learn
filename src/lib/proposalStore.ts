@@ -1,5 +1,7 @@
+import { FieldValue } from 'firebase-admin/firestore';
 import type { DocumentReference, DocumentSnapshot, Firestore } from 'firebase-admin/firestore';
 import { PHOTO_MAX_COUNT } from '../data/deliverable/photo';
+import type { Proposal } from '../data/deliverable/proposal';
 import { PROPOSALS_SUBCOLLECTION } from '../data/deliverable/types';
 import { deliverableRef, storedPhotosOf, submissionRef } from './deliverableApi';
 import { createDriveFile, replaceDriveFileContent, trashDriveFile } from './drive';
@@ -40,6 +42,15 @@ export async function reservedUploadTranscription(db: Firestore, deliverableId: 
 /** Keeps what was read in one photo and leaves the rest of the proposal as it is. */
 export async function storeTranscription(db: Firestore, deliverableId: string, uid: string, photoId: string, transcription: string): Promise<void> {
   await proposalRef(db, deliverableId, uid).set({ transcriptions: { [photoId]: transcription } }, { merge: true });
+}
+
+/** What the platform itself proposes for a submission, as it is kept. */
+export type PlatformProposal = Pick<Proposal, 'score' | 'maxScore' | 'criteria' | 'comment' | 'teacherNotes' | 'scoredPhotoIds' | 'model'>;
+
+/** Keeps a score proposed by the platform over whichever one was there, and leaves the
+    transcriptions as they are. */
+export async function storePlatformProposal(db: Firestore, deliverableId: string, uid: string, proposal: PlatformProposal): Promise<void> {
+  await proposalRef(db, deliverableId, uid).set({ ...proposal, source: 'api', proposedAt: FieldValue.serverTimestamp() }, { merge: true });
 }
 
 function textOf(value: unknown): string {

@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import type { DeliverableApiErrorCode } from '../../data/deliverable/photo';
 import { hasProposedScore, isProposalCurrent } from '../../data/deliverable/proposal';
 import type { Proposal, ProposalCriterion } from '../../data/deliverable/proposal';
 import type { Submission } from '../../data/deliverable/types';
@@ -5,8 +7,11 @@ import { deliverableDict } from '../../i18n/pages/deliverable';
 import { useLocale, useT } from '../../i18n/useT';
 import { dateTimeYearText } from '../exam/format';
 import ui from '../learn/ui.module.css';
+import { apiErrorText } from './format';
 import { PhotoView } from './PhotoGallery';
+import { requestErrorCodeOf } from './photoUpload';
 import s from './ProposalPanel.module.css';
+import { requestProposal } from './proposalRequest';
 
 const DRIVE_FOLDER_LINK_PREFIX: string = 'https://drive.google.com/drive/folders/';
 
@@ -59,14 +64,53 @@ function criterionScoreText(criterion: ProposalCriterion): string {
   return criterion.maxScore === null ? score : `${score} / ${criterion.maxScore}`;
 }
 
+type ProposalRequestButtonProps = {
+  deliverableId: string;
+  uid: string;
+  /** Whether there is a proposal already: the button then asks for another one. */
+  isRepeat: boolean;
+};
+
+/** Asks the platform for a proposal on demand: before the close, or again after the rubric or the
+    photos changed. The answer arrives by itself, through the page's subscription to the proposals. */
+function ProposalRequestButton({ deliverableId, uid, isRepeat }: ProposalRequestButtonProps) {
+  const t = useT(deliverableDict);
+  const [requesting, setRequesting] = useState(false);
+  const [errorCode, setErrorCode] = useState<DeliverableApiErrorCode | null>(null);
+
+  async function request(): Promise<void> {
+    setRequesting(true);
+    setErrorCode(null);
+    try {
+      await requestProposal(deliverableId, uid);
+    } catch (error) {
+      console.error('Could not get a proposal', error);
+      setErrorCode(requestErrorCodeOf(error));
+    } finally {
+      setRequesting(false);
+    }
+  }
+
+  return (
+    <div className={s.actions}>
+      <button type="button" className={s.request} onClick={() => void request()} disabled={requesting}>
+        {isRepeat ? t.repeatProposal : t.requestProposal}
+      </button>
+      {requesting && <span className={ui.mono}>{t.requestingProposal}</span>}
+      {errorCode && <p className={ui.error}>{apiErrorText(errorCode, t)}</p>}
+    </div>
+  );
+}
+
 type ProposalPanelProps = {
+  deliverableId: string;
   submission: Submission;
   proposal: Proposal | null;
 };
 
 /** The score the AI proposes for a submission, criterion by criterion, with its notes for the
     teacher. Nothing here is saved as a grade: the review form below is what the student will see. */
-export default function ProposalPanel({ submission, proposal }: ProposalPanelProps) {
+export default function ProposalPanel({ deliverableId, submission, proposal }: ProposalPanelProps) {
   const t = useT(deliverableDict);
   const locale = useLocale();
 
@@ -75,6 +119,7 @@ export default function ProposalPanel({ submission, proposal }: ProposalPanelPro
       <div className={s.panel}>
         <span className={ui.eyebrow}>{t.proposalTitle}</span>
         <span className={s.missing}>{t.proposalNone}</span>
+        <ProposalRequestButton deliverableId={deliverableId} uid={submission.uid} isRepeat={false} />
       </div>
     );
   }
@@ -123,6 +168,7 @@ export default function ProposalPanel({ submission, proposal }: ProposalPanelPro
           <p className={s.text}>{proposal.comment}</p>
         </div>
       )}
+      <ProposalRequestButton deliverableId={deliverableId} uid={submission.uid} isRepeat />
     </div>
   );
 }
