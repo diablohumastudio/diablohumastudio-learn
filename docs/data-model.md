@@ -2,13 +2,14 @@
 
 The map of everything the platform stores, read as if it were a relational database. The detail of each area (what the pages do with the data, the rules, the setup) stays in [practice.md](practice.md), [exam.md](exam.md), [deliverables.md](deliverables.md) and [courses.md](courses.md); this file only answers *what tables exist, what their keys are and which field points at which*. The rules themselves are in `firebase/firestore.rules`.
 
-## Four stores, not one
+## Five stores, not one
 
 | Store | What it holds | Where it is defined |
 |---|---|---|
 | **Firestore** | Everything below: questions, progress, homeworks, exams, deliverables, memberships, roles | Firebase console; collection names in `src/data/*/types.ts` |
 | **Firebase Auth** | The accounts: `uid`, `displayName`, `email`, sign-in method. There is no users table in Firestore; the `uid` is the key everything else hangs from | Firebase console → Authentication |
 | **Vercel Blob** | The image files a teacher uploads for the text of a deliverable. Nothing lists them: a deliverable's `instructions` holds the public address of each one, in a line `![description](https://…)` | Vercel dashboard → Storage; [deliverables.md](deliverables.md) |
+| **Google Drive** | The photos students hand in to a photo deliverable: files in the teacher's own Drive, as `<root folder>/<deliverable>/<student>/foto-NN.jpg`. A submission's `photos[].id` is the id of each file; nothing else reaches them, and they are read only through the photo route | The teacher's Drive; [deliverables.md](deliverables.md), Photo deliverables |
 | **Code** | The courses, their classes, the slides of each class and their readings: `LEARN_COURSES` in `src/data/learn.ts`. A course, class or reading slug stored in Firestore is a foreign key into this list | Git |
 
 ## Reading Firestore as tables
@@ -53,6 +54,7 @@ exams/{examId}                                         multiple option exam
 deliverables/{id}                                      homework or exam handed in as answers, link or photos
   private/answerKey                                    the correct option of its multiple choice questions
   private/gradingGuide                                 rubric and reference text of a photo deliverable
+  private/drive                                        the ids of its folders in the teacher's Drive (server only)
   submissions/{uid}                                    what one student handed in
   reviews/{uid}                                        score and comments for one student
   proposals/{uid}                                      what the AI read and proposes for one student (photo deliverables)
@@ -183,6 +185,12 @@ The texts are frozen in the row, so a replay stays exact after the bank is edite
 |---|---|---|---|
 | (`id`, the literal `gradingGuide`) | `rubric`, `referenceText` | the teacher's browser, with the draft, when it opens the deliverable and from the opened page; `create-deliverable.js`; exists only for a photo deliverable | teachers, never a student |
 
+### deliverables/{id}/private/drive
+
+| Key | Fields | Written by | Read by |
+|---|---|---|---|
+| (`id`, the literal `drive`) | `folderId`, `studentFolderIds {uid: folderId}` | the photo route, when a student's first photo arrives; exists only for a photo deliverable somebody uploaded to | the photo route; teachers |
+
 ### deliverables/{id}/submissions/{uid}
 
 | Key | Fields | Written by | Read by |
@@ -234,6 +242,8 @@ Every arrow is a stored string (or list of strings) that names a key somewhere e
 | `deliverables/{id}` | `questions[].options[].id` | `correct[].id` / `incorrect[].id` in the bank | Copied when the deliverable opens; an answer without an id gets one for the copy only, not saved back |
 | `deliverables/{id}/private/answerKey` | `correctOptionIds {q: option}` | `deliverables.questions[].id`, `questions[].options[].id` | |
 | `deliverables/{id}/submissions/{uid}` | `answers {q: text}`, `choices {q: option}` | `deliverables.questions[].id`; `questions[].options[].id` | Ids local to the deliverable |
+| `deliverables/{id}/submissions/{uid}` | `photos[].id`, `driveFolderId` | a file and a folder in the teacher's Google Drive | Photo deliverables only. Deleting the deliverable leaves the files where they are |
+| `deliverables/{id}/private/drive` | `folderId`, `studentFolderIds {uid}` | folders in the teacher's Google Drive; `courses/{courseSlug}/members/{uid}` | |
 | `deliverables/{id}/reviews/{uid}` | `scores {q}`, `comments {q}` | `deliverables.questions[].id` | |
 | `deliverables/{id}/reviews/{uid}` | `reviewedBy` | `teachers/{uid}`, or the script's `--by` | |
 

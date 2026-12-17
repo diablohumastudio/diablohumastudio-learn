@@ -1,0 +1,68 @@
+/* The photos of a submission, small and in order; each opens at full size in another tab. */
+.gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 14px;
+}
+
+.cell {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.number {
+  composes: mono from '../learn/ui.module.css';
+}
+
+.remove {
+  composes: btnGhost from '../learn/ui.module.css';
+  padding: 4px 10px;
+  font-size: calc(13px + var(--text-delta, 0px));
+}
+
+.remove:hover:enabled {
+  color: var(--red);
+  border-color: var(--red);
+}
+
+.photoLink {
+  display: block;
+}
+
+/* Pages are photographed upright or lying down: the frame keeps one shape and shows the whole
+   photo inside it, on the white of a sheet. */
+.photo {
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  object-fit: contain;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.placeholder {
+  composes: mono from '../learn/ui.module.css';
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  padding: 8px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  text-align: center;
+}
+
+.placeholderError {
+  composes: placeholder;
+  color: var(--red);
+}

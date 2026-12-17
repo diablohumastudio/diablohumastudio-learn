@@ -1,0 +1,26 @@
+/* Where a student hands the photos of a photo deliverable in: what is already uploaded, then
+   the button that adds more. */
+.wrap {
+  composes: card from '../learn/ui.module.css';
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+}
+
+/* The native control is replaced by the button, which opens it. */
+.fileInput {
+  display: none;
+}
+
+.pick {
+  composes: btnPrimary from '../learn/ui.module.css';
+  padding: 14px 28px;
+  font-size: calc(16px + var(--text-delta, 0px));
+}

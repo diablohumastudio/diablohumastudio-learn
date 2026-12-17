@@ -1,4 +1,6 @@
 import type { ImageUploadErrorCode } from '../../data/deliverable/image';
+import { PHOTO_MAX_COUNT } from '../../data/deliverable/photo';
+import type { DeliverableApiErrorCode } from '../../data/deliverable/photo';
 import { isDeliverableRunning } from '../../data/deliverable/types';
 import type { Deliverable, DeliverableKind, DeliverableRole } from '../../data/deliverable/types';
 import type { Locale } from '../../i18n/locales';
@@ -35,6 +37,22 @@ export function imageUploadErrorText(code: ImageUploadErrorCode, t: DeliverableT
   if (code === 'serverNotConfigured') return t.imageErrorNotConfigured;
   if (code === 'network') return t.imageErrorNetwork;
   return code === 'notTeacher' ? t.notAuthorized : t.errorGeneric;
+}
+
+/** Why a photo was not uploaded, removed or shown, in words the student can act on. */
+export function apiErrorText(code: DeliverableApiErrorCode, t: DeliverableTexts): string {
+  const textByCode: Partial<Record<DeliverableApiErrorCode, string>> = {
+    notEnrolled: t.photoErrorNotEnrolled,
+    notOpened: t.photoErrorNotOpened,
+    unsupportedType: t.photoErrorUnreadable,
+    unreadable: t.photoErrorUnreadable,
+    tooLarge: t.photoErrorTooLarge,
+    tooManyPhotos: t.photoErrorTooMany.replace('{max}', String(PHOTO_MAX_COUNT)),
+    serverNotConfigured: t.photoErrorNotConfigured,
+    driveFailed: t.photoErrorDrive,
+    network: t.photoErrorNetwork,
+  };
+  return textByCode[code] ?? t.errorGeneric;
 }
 
 export function statusText(deliverable: Deliverable, nowMs: number, t: DeliverableTexts): string {

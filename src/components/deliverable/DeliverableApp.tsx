@@ -20,6 +20,7 @@ import type {
   Submission,
   SubmissionAnswers,
   SubmissionChoices,
+  SubmissionPhoto,
 } from '../../data/deliverable/types';
 import { coursePath, findCourse, querySlug } from '../../data/learn';
 import type { LearnCourse } from '../../data/learn';
@@ -37,6 +38,7 @@ import s from './DeliverableApp.module.css';
 import { clearStoredDraft, readStoredDraft, writeStoredDraft } from './deliverableStorage';
 import { fetchAnswerKey, fetchSubmission, saveSubmission, subscribeDeliverable, subscribeReview } from './deliverables';
 import { roleText, timeText } from './format';
+import PhotoUploader from './PhotoUploader';
 import TextWithImages from './TextWithImages';
 import { useTypingRecorder } from './typingSignals';
 import { useNowMs } from './useNowMs';
@@ -59,18 +61,22 @@ type SubmissionEditorProps = {
 
 /* The student's text lives in this browser until the server confirms it has it, and is saved by
    itself every minute while it changes. What counts is the last version saved before the close:
-   the rules stamp every save with the server's clock and refuse any other stamp. */
+   the rules stamp every save with the server's clock and refuse any other stamp. The photos of a
+   photo deliverable do not pass through here: the upload route saves each one as it arrives, so
+   for that kind this draft never has anything to send. */
 function SubmissionEditor({ deliverable, user, course, remote, review, answerKey, nowMs }: SubmissionEditorProps) {
   const t = useT(deliverableDict);
   const locale = useLocale();
   const uid = user.uid;
   const isText = deliverable.kind === 'text';
+  const isPhotos = deliverable.kind === 'photos';
   const over = isDeliverableOver(deliverable, nowMs);
   const closesAtMs = deliverable.closesAtMs ?? nowMs;
   const [stored] = useState(() => readStoredDraft(deliverable.id, uid));
   const [answers, setAnswers] = useState<SubmissionAnswers>(() => stored?.answers ?? remote?.answers ?? {});
   const [choices, setChoices] = useState<SubmissionChoices>(() => stored?.choices ?? remote?.choices ?? {});
   const [url, setUrl] = useState<string>(() => stored?.url ?? remote?.url ?? '');
+  const [photos, setPhotos] = useState<SubmissionPhoto[]>(() => remote?.photos ?? []);
   // A draft kept in this browser is, by definition, not confirmed saved.
   const [dirty, setDirty] = useState<boolean>(stored !== null);
   const [saving, setSaving] = useState(false);
@@ -192,6 +198,13 @@ function SubmissionEditor({ deliverable, user, course, remote, review, answerKey
   function changeUrl(value: string): void {
     setUrl(value);
     keepDraft(answers, choices, value);
+  }
+
+  /* The server already saved them, with its own clock: the page only follows. */
+  function keepSavedPhotos(savedPhotos: SubmissionPhoto[]): void {
+    setPhotos(savedPhotos);
+    setSavedAtMs(Date.now());
+    hasRemoteRef.current = true;
   }
 
   function refusePaste(event: ClipboardEvent<HTMLTextAreaElement>): void {
@@ -321,6 +334,8 @@ function SubmissionEditor({ deliverable, user, course, remote, review, answerKey
             })}
           </ol>
         </>
+      ) : isPhotos ? (
+        <PhotoUploader deliverableId={deliverable.id} ownerUid={uid} photos={photos} locked={over} onPhotosSaved={keepSavedPhotos} />
       ) : (
         <div className={s.questionCard}>
           <label className={ui.field}>
@@ -345,7 +360,7 @@ function SubmissionEditor({ deliverable, user, course, remote, review, answerKey
         </div>
       )}
 
-      {!over && (
+      {!over && !isPhotos && (
         <div className={s.actions}>
           <button type="button" className={s.save} onClick={() => void save()} disabled={!dirty || saving || !urlValid}>
             {saving ? t.savingSubmission : t.saveSubmission}
