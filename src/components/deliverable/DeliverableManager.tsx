@@ -14,6 +14,8 @@ import {
   questionPrompt,
 } from '../../data/deliverable/choice';
 import { hasImage, withImageLine } from '../../data/deliverable/image';
+import { hasProposedScore, isProposalCurrent } from '../../data/deliverable/proposal';
+import type { Proposal } from '../../data/deliverable/proposal';
 import {
   DEFAULT_DURATION_MINUTES,
   DEFAULT_MAX_SCORE,
@@ -80,6 +82,7 @@ import {
   saveReview,
   setDeliverableClose,
   subscribeAllDeliverables,
+  subscribeProposals,
   subscribeReviews,
   subscribeSubmissions,
   updateDeliverable,
@@ -88,6 +91,7 @@ import { fromDateTimeLocal, kindText, roleText, toDateTimeLocal } from './format
 import type { DeliverableTexts } from './format';
 import GradingGuideEditor, { GradingGuideFields, useStoredGradingGuide } from './GradingGuideEditor';
 import ImageUploadButton from './ImageUploadButton';
+import ProposalPanel, { TranscribedPhotos } from './ProposalPanel';
 import TextWithImages from './TextWithImages';
 import TypingSignalsView, { hasSuspiciousSignals } from './TypingSignalsView';
 import { useNowMs } from './useNowMs';
@@ -800,7 +804,17 @@ function initialScoreText(question: DeliverableQuestion, review: Review | null, 
   return isChoiceQuestion(question) ? String(choiceScore(question, submission.choices[question.id], answerKey)) : '';
 }
 
-function reviewDraftOf(deliverable: Deliverable, review: Review | null, submission: Submission, answerKey: AnswerKey): ReviewDraft {
+/** What a review starts from besides the one already saved: the key of the choice questions,
+    empty when there are none, and the AI's proposal for a photo submission, null when there is none. */
+type ReviewSources = { answerKey: AnswerKey; proposal: Proposal | null };
+
+/** The score and the comment a review that nobody saved yet starts with: the proposed ones. */
+function proposedReviewDraft(proposal: Proposal): Pick<ReviewDraft, 'score' | 'comment'> {
+  return { score: String(proposal.score), comment: proposal.comment };
+}
+
+function reviewDraftOf(deliverable: Deliverable, review: Review | null, submission: Submission, sources: ReviewSources): ReviewDraft {
+  const { answerKey, proposal } = sources;
   const scores: Record<string, string> = {};
   const comments: Record<string, string> = {};
   for (const question of deliverable.questions) {
@@ -812,6 +826,7 @@ function reviewDraftOf(deliverable: Deliverable, review: Review | null, submissi
   if (review !== null && review.score !== null && deliverable.questions.length === 1 && scores[onlyQuestion.id] === '') {
     scores[onlyQuestion.id] = String(review.score);
   }
+  if (review === null && hasProposedScore(proposal)) return { ...proposedReviewDraft(proposal), scores, comments };
   return {
     score: review === null || review.score === null ? '' : String(review.score),
     comment: review?.comment ?? '',
@@ -904,19 +919,24 @@ type ReviewFormProps = {
   review: Review | null;
   /** The correct option of each choice question; empty when the deliverable has none. */
   answerKey: AnswerKey;
+  /** What the AI proposes for a photo submission; null for none and for the other kinds. */
+  proposal: Proposal | null;
   /** Shown between the answers and the total: the typing signals. */
   children?: ReactNode;
 };
 
 /** The teacher's review. For text, a score and a remark under each answer and the total they add
-    up to; for a link, one score. A general comment in both cases. */
-function ReviewForm({ deliverable, submission, review, answerKey, children }: ReviewFormProps) {
+    up to; for a link or photos, one score. A general comment in every case. A photo submission
+    nobody reviewed yet starts with the score and the comment the AI proposes, which stay a
+    proposal until the teacher saves. */
+function ReviewForm({ deliverable, submission, review, answerKey, proposal, children }: ReviewFormProps) {
   const t = useT(deliverableDict);
   const locale = useLocale();
   const auth = useAuthUser();
   const isText = deliverable.kind === 'text';
-  const [draft, setDraft] = useState<ReviewDraft>(() => reviewDraftOf(deliverable, review, submission, answerKey));
+  const [draft, setDraft] = useState<ReviewDraft>(() => reviewDraftOf(deliverable, review, submission, { answerKey, proposal }));
   const [touched, setTouched] = useState(false);
+  const isShowingProposal = review === null && hasProposedScore(proposal);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -925,10 +945,12 @@ function ReviewForm({ deliverable, submission, review, answerKey, children }: Re
   const total = isText ? scoresTotal(questionScores) : scoreOf(draft.score);
   const totalText = total === null || Number.isNaN(total) ? '–' : String(total);
 
-  // A review that arrives after the form did fills it in, unless the teacher already typed.
+  // A review or a proposal that arrives after the form did fills it in, unless the teacher already typed.
   useEffect(() => {
-    if (review !== null && !touched) setDraft(reviewDraftOf(deliverable, review, submission, answerKey));
-  }, [deliverable, review, submission, answerKey, touched]);
+    if ((review !== null || proposal !== null) && !touched) {
+      setDraft(reviewDraftOf(deliverable, review, submission, { answerKey, proposal }));
+    }
+  }, [deliverable, review, submission, answerKey, proposal, touched]);
 
   function change(changes: Partial<ReviewDraft>): void {
     setTouched(true);
@@ -1009,6 +1031,7 @@ function ReviewForm({ deliverable, submission, review, answerKey, children }: Re
           {t.reviewTitle}
           {review?.reviewedAtMs ? ` · ${t.reviewedAt} ${dateTimeYearText(review.reviewedAtMs, locale)}` : ''}
         </span>
+        {isShowingProposal && <p className={ui.notice}>{t.proposalPrefillNotice}</p>}
         {isText ? (
           <span className={s.reviewTotal}>
             {t.totalScore}: {totalText} / {deliverable.maxScore}
@@ -1049,6 +1072,8 @@ type SubmissionReviewProps = {
   deliverable: Deliverable;
   submission: Submission;
   review: Review | null;
+  /** What the AI proposes for a photo submission; null for none and for the other kinds. */
+  proposal: Proposal | null;
   onBack: () => void;
 };
 
@@ -1071,8 +1096,9 @@ function useAnswerKey(deliverable: Deliverable): AnswerKey | undefined {
   return answerKey;
 }
 
-/** One student's submission as saved, its typing signals and the teacher's review. */
-function SubmissionReview({ deliverable, submission, review, onBack }: SubmissionReviewProps) {
+/** One student's submission as saved, its typing signals or its photos with the AI's proposal,
+    and the teacher's review. */
+function SubmissionReview({ deliverable, submission, review, proposal, onBack }: SubmissionReviewProps) {
   const t = useT(deliverableDict);
   const locale = useLocale();
   const answerKey = useAnswerKey(deliverable);
@@ -1096,7 +1122,14 @@ function SubmissionReview({ deliverable, submission, review, onBack }: Submissio
         )}
       </div>
 
-      {deliverable.kind !== 'text' && (
+      {deliverable.kind === 'photos' && (
+        <>
+          <TranscribedPhotos deliverableId={deliverable.id} submission={submission} proposal={proposal} />
+          <ProposalPanel submission={submission} proposal={proposal} />
+        </>
+      )}
+
+      {(deliverable.kind === 'repo' || deliverable.kind === 'docLink') && (
         <div className={s.answerCard}>
           <span className={ui.eyebrow}>{kindText(deliverable.kind, t)}</span>
           {submission.url === '' ? (
@@ -1113,7 +1146,14 @@ function SubmissionReview({ deliverable, submission, review, onBack }: Submissio
       {answerKey === undefined ? (
         <span className={ui.mono}>{t.loading}</span>
       ) : (
-        <ReviewForm key={submission.uid} deliverable={deliverable} submission={submission} review={review} answerKey={answerKey}>
+        <ReviewForm
+          key={submission.uid}
+          deliverable={deliverable}
+          submission={submission}
+          review={review}
+          answerKey={answerKey}
+          proposal={proposal}
+        >
           {deliverable.kind === 'text' && (
             <TypingSignalsView signals={submission.typing} questions={deliverable.questions} charsWritten={charsWritten} />
           )}
@@ -1166,12 +1206,15 @@ function OpenedDeliverable({ deliverable, reviewUid, onOpenSubmission, onCloseSu
   const [submissions, setSubmissions] = useState<Submission[]>([]);
   const [submissionsLoaded, setSubmissionsLoaded] = useState(false);
   const [reviews, setReviews] = useState<Review[]>([]);
+  const [proposals, setProposals] = useState<Proposal[]>([]);
+  const isPhotos = deliverable.kind === 'photos';
   const [closeValue, setCloseValue] = useState(() => toDateTimeLocal(deliverable.closesAtMs ?? Date.now()));
   const [confirming, setConfirming] = useState<'close' | 'delete' | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const reviewedSubmission = submissions.find((submission) => submission.uid === reviewUid);
   const reviewOf = (uid: string) => reviews.find((review) => review.uid === uid);
+  const proposalOf = (uid: string) => proposals.find((proposal) => proposal.uid === uid) ?? null;
   const roster = useMemo(() => rosterOf(deliverable, members, submissions), [deliverable, members, submissions]);
 
   // Close now and a saved change move the close: the field follows it.
@@ -1194,6 +1237,21 @@ function OpenedDeliverable({ deliverable, reviewUid, onOpenSubmission, onCloseSu
       stopReviews();
     };
   }, [deliverable.id]);
+
+  // Only a photo deliverable has proposals, and the rules that let a teacher read them may not
+  // be published yet: the other kinds never ask.
+  useEffect(() => {
+    if (!isPhotos) return undefined;
+    return subscribeProposals(deliverable.id, setProposals, (error) => console.error('Could not load the proposals', error));
+  }, [deliverable.id, isPhotos]);
+
+  /** What the table says of a student's proposal: its score, and whether the photos changed since. */
+  function proposalText(submission: Submission | null): string {
+    const proposal = submission ? proposalOf(submission.uid) : null;
+    if (!submission || proposal === null) return '–';
+    if (!hasProposedScore(proposal)) return t.proposalTranscribedFlag;
+    return isProposalCurrent(proposal, submission.photos) ? String(proposal.score) : `${proposal.score} · ${t.proposalStaleFlag}`;
+  }
 
   /** `after` leaves this screen once the action is done; without it the screen stays and follows the deliverable. */
   async function run(action: () => Promise<void>, after: (() => void) | null) {
@@ -1238,6 +1296,7 @@ function OpenedDeliverable({ deliverable, reviewUid, onOpenSubmission, onCloseSu
         deliverable={deliverable}
         submission={reviewedSubmission}
         review={reviewOf(reviewedSubmission.uid) ?? null}
+        proposal={proposalOf(reviewedSubmission.uid)}
         onBack={onCloseSubmission}
       />
     );
@@ -1315,7 +1374,7 @@ function OpenedDeliverable({ deliverable, reviewUid, onOpenSubmission, onCloseSu
         </div>
       )}
 
-      {deliverable.kind === 'photos' && <GradingGuideEditor deliverableId={deliverable.id} />}
+      {isPhotos && <GradingGuideEditor deliverableId={deliverable.id} />}
 
       <div className={s.card}>
         {roster.length === 0 ? (
@@ -1330,6 +1389,8 @@ function OpenedDeliverable({ deliverable, reviewUid, onOpenSubmission, onCloseSu
                   <th className={`${ui.num} ${s.countCell}`}>{t.colLate}</th>
                   <th className={`${ui.num} ${s.countCell}`}>{t.colScore}</th>
                   {deliverable.kind === 'text' && <th className={s.countCell}>{t.colSignals}</th>}
+                  {isPhotos && <th className={`${ui.num} ${s.countCell}`}>{t.colPhotos}</th>}
+                  {isPhotos && <th className={s.countCell}>{t.colProposal}</th>}
                 </tr>
               </thead>
               <tbody>
@@ -1370,6 +1431,8 @@ function OpenedDeliverable({ deliverable, reviewUid, onOpenSubmission, onCloseSu
                           )}
                         </td>
                       )}
+                      {isPhotos && <td className={`${ui.num} ${s.countCell}`}>{submission ? submission.photos.length : '–'}</td>}
+                      {isPhotos && <td className={s.countCell}>{proposalText(submission)}</td>}
                     </tr>
                   );
                 })}

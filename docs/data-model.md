@@ -203,6 +203,12 @@ The texts are frozen in the row, so a replay stays exact after the bank is edite
 |---|---|---|---|
 | (`id`, `uid`) | `score \| null`, `maxScore`, `comment`, `scores {questionId: number \| null}`, `comments {questionId: string}`, `reviewedAt`, `reviewedBy` | teacher (or the import script) | its owner, teachers |
 
+### deliverables/{id}/proposals/{uid}
+
+| Key | Fields | Written by | Read by |
+|---|---|---|---|
+| (`id`, `uid`) | `transcriptions {photoId: text}`, `score \| null`, `maxScore`, `criteria[] {name, score \| null, maxScore \| null, reason}`, `comment`, `teacherNotes`, `scoredPhotoIds[]`, `source 'session' \| 'api'`, `model`, `proposedAt` | the import script and the API routes (admin SDK); deleted by a teacher's browser along with the deliverable; exists only for a photo deliverable | teachers, never a student |
+
 ## Relations
 
 Every arrow is a stored string (or list of strings) that names a key somewhere else. Nothing enforces them: the code that reads the pointing row looks the target up and copes when it is missing.
@@ -244,6 +250,7 @@ Every arrow is a stored string (or list of strings) that names a key somewhere e
 | `deliverables/{id}/submissions/{uid}` | `answers {q: text}`, `choices {q: option}` | `deliverables.questions[].id`; `questions[].options[].id` | Ids local to the deliverable |
 | `deliverables/{id}/submissions/{uid}` | `photos[].id`, `driveFolderId` | a file and a folder in the teacher's Google Drive | Photo deliverables only. Deleting the deliverable leaves the files where they are |
 | `deliverables/{id}/private/drive` | `folderId`, `studentFolderIds {uid}` | folders in the teacher's Google Drive; `courses/{courseSlug}/members/{uid}` | |
+| `deliverables/{id}/proposals/{uid}` | `transcriptions {photo}`, `scoredPhotoIds[]` | `submissions/{uid}.photos[].id` | A photo removed afterwards leaves its entry behind: the proposal is then out of date |
 | `deliverables/{id}/reviews/{uid}` | `scores {q}`, `comments {q}` | `deliverables.questions[].id` | |
 | `deliverables/{id}/reviews/{uid}` | `reviewedBy` | `teachers/{uid}`, or the script's `--by` | |
 

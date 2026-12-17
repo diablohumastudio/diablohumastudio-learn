@@ -1,0 +1,99 @@
+/* What the teacher reads before grading a photo submission: each photo beside what the AI read
+   in it, then the score it proposes and why. */
+.photos {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.photosHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.link {
+  color: var(--amber);
+}
+
+/* The photo and its text side by side, so one is checked against the other; stacked on a phone. */
+.page {
+  composes: card from '../learn/ui.module.css';
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+@media (max-width: 760px) {
+  .page {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.pageSide {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* The page as it was photographed, as wide as its column: the teacher reads the handwriting here. */
+.photo {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.transcription {
+  font-size: calc(15px + var(--text-delta, 0px));
+  line-height: 1.5;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.missing {
+  composes: mono from '../learn/ui.module.css';
+}
+
+.panel {
+  composes: card from '../learn/ui.module.css';
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.score {
+  font-family: var(--font-disp, 'Arial Narrow', sans-serif);
+  font-weight: 700;
+  font-size: 28px;
+  line-height: 1;
+  color: var(--amber);
+}
+
+.criteria {
+  composes: listTable from '../learn/ui.module.css';
+}
+
+.criterionScore {
+  white-space: nowrap;
+}
+
+.text {
+  font-size: calc(15px + var(--text-delta, 0px));
+  line-height: 1.5;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

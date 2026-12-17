@@ -15,6 +15,8 @@ import {
 } from 'firebase/firestore';
 import type { DocumentData, Unsubscribe } from 'firebase/firestore';
 import { assignmentOf, storedAssignment } from '../../data/course/assignment';
+import { isProposalSource } from '../../data/deliverable/proposal';
+import type { Proposal, ProposalCriterion } from '../../data/deliverable/proposal';
 import {
   ANSWER_KEY_DOC_ID,
   DEFAULT_DURATION_MINUTES,
@@ -62,7 +64,9 @@ import { subscribeAssignedTo } from '../course/assignedQuery';
    deliverables/{id}/private/gradingGuide  rubric and reference text of a photo deliverable; teachers only
    deliverables/{id}/submissions/{uid} what the student saved, stamped by the server; the owner writes,
                                        except the photos, which only the upload route writes
-   deliverables/{id}/reviews/{uid}     score and comment, written by a teacher, read by the owner */
+   deliverables/{id}/reviews/{uid}     score and comment, written by a teacher, read by the owner
+   deliverables/{id}/proposals/{uid}   what the AI read and proposes for a photo submission; written by
+                                       the scripts and the API routes, read by teachers only */
 
 function millisOf(value: unknown): number | null {
   return value && typeof (value as Timestamp).toMillis === 'function' ? (value as Timestamp).toMillis() : null;
@@ -145,7 +149,8 @@ function toDeliverable(id: string, data: DocumentData): Deliverable {
   };
 }
 
-/** A stored map of question id → text, keeping only the entries that are text. */
+/** A stored map of an id → text (answers by question, transcriptions by photo), keeping only the
+    entries that are text. */
 function toTextByQuestion(value: unknown): Record<string, string> {
   if (typeof value !== 'object' || value === null) return {};
   const textByQuestion: Record<string, string> = {};
@@ -245,6 +250,39 @@ function toReview(uid: string, data: DocumentData): Review {
     comments: toQuestionComments(data.comments),
     reviewedAtMs: millisOf(data.reviewedAt),
     reviewedBy: typeof data.reviewedBy === 'string' ? data.reviewedBy : '',
+  };
+}
+
+function toScore(value: unknown): number | null {
+  return typeof value === 'number' ? value : null;
+}
+
+function toCriteria(value: unknown): ProposalCriterion[] {
+  const stored: unknown[] = Array.isArray(value) ? value : [];
+  return stored
+    .filter((criterion): criterion is DocumentData => typeof criterion === 'object' && criterion !== null)
+    .map((criterion) => ({
+      name: typeof criterion.name === 'string' ? criterion.name : '',
+      score: toScore(criterion.score),
+      maxScore: toScore(criterion.maxScore),
+      reason: typeof criterion.reason === 'string' ? criterion.reason : '',
+    }));
+}
+
+function toProposal(uid: string, data: DocumentData): Proposal {
+  const scoredPhotoIds: unknown[] = Array.isArray(data.scoredPhotoIds) ? data.scoredPhotoIds : [];
+  return {
+    uid,
+    transcriptions: toTextByQuestion(data.transcriptions),
+    score: toScore(data.score),
+    maxScore: Number(data.maxScore) || DEFAULT_MAX_SCORE,
+    criteria: toCriteria(data.criteria),
+    comment: typeof data.comment === 'string' ? data.comment : '',
+    teacherNotes: typeof data.teacherNotes === 'string' ? data.teacherNotes : '',
+    scoredPhotoIds: scoredPhotoIds.filter((photoId): photoId is string => typeof photoId === 'string'),
+    source: isProposalSource(data.source) ? data.source : 'session',
+    model: typeof data.model === 'string' ? data.model : '',
+    proposedAtMs: millisOf(data.proposedAt),
   };
 }
 
@@ -469,6 +507,19 @@ export function subscribeReviews(
   return onSnapshot(
     collection(deliverableRef(deliverableId), REVIEWS_SUBCOLLECTION),
     (snapshot) => onReviews(snapshot.docs.map((item) => toReview(item.id, item.data()))),
+    onError
+  );
+}
+
+/** Teacher only: what the AI proposes for each submission of a photo deliverable. */
+export function subscribeProposals(
+  deliverableId: string,
+  onProposals: (proposals: Proposal[]) => void,
+  onError: (error: unknown) => void
+): Unsubscribe {
+  return onSnapshot(
+    collection(deliverableRef(deliverableId), PROPOSALS_SUBCOLLECTION),
+    (snapshot) => onProposals(snapshot.docs.map((item) => toProposal(item.id, item.data()))),
     onError
   );
 }
