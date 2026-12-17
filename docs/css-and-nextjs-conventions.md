@@ -12,7 +12,7 @@
 - Prefer **native Next.js solutions** over embedding raw HTML or iframes; content should be React components.
 - Section-specific layouts use the official **per-page layout** pattern: a page declares `getLayout`, and `_app.tsx` applies it. Pages without `getLayout` get `LearnPageLayout` automatically.
 - Load heavy or per-route components with **`next/dynamic`** so each route only downloads what it renders.
-- Load fonts with **`next/font`** (self-hosted, no external `<link>` tags) and expose them as CSS variables. See `src/components/learn/fonts.ts`.
+- Load fonts with **`next/font`** (self-hosted, no external `<link>` tags) and expose them as CSS variables. See `src/components/learn/fonts.ts`. `next/font/google` downloads the font from Google Fonts on every build, so a build fails when Google answers something Next.js cannot read; a font that did so is kept as a file in `src/components/learn/font-files/`, with its license, and loaded with `next/font/local`.
 - Pages that need route params on the very first server render (no client-side flash) can force SSR with an empty `getServerSideProps`. See `src/pages/course/[curso]/class/[clase].tsx`.
 - Unlisted pages (reachable only by direct link) must set `<meta name="robots" content="noindex, nofollow" />` and must never be linked from the site.
 
