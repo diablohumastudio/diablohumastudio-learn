@@ -50,10 +50,12 @@ exams/{examId}                                         multiple option exam
   attempts/{uid}                                       what one student saw and answered (server writes)
   grades/{uid}                                         score and key for one student (server writes)
 
-deliverables/{id}                                      homework or exam handed in as answers or link
+deliverables/{id}                                      homework or exam handed in as answers, link or photos
   private/answerKey                                    the correct option of its multiple choice questions
+  private/gradingGuide                                 rubric and reference text of a photo deliverable
   submissions/{uid}                                    what one student handed in
   reviews/{uid}                                        score and comments for one student
+  proposals/{uid}                                      what the AI read and proposes for one student (photo deliverables)
 ```
 
 ## Tables
@@ -167,7 +169,7 @@ The texts are frozen in the row, so a replay stays exact after the bank is edite
 
 | Key | Fields | Written by | Read by | Detail |
 |---|---|---|---|---|
-| generated id | `title`, `courseSlug`, `role 'homework' \| 'exam'`, `kind 'text' \| 'repo' \| 'docLink'`, `guideUrl`, `instructions`, `questions[]` of two shapes, `{id, type 'written', text, maxChars \| null, points}` and `{id, type 'choice', bankQuestionId, prompt {en, es}, options[] {id, text {en, es}}, points}` (no `type` means written), `maxScore`, `assignedUids[]`, `forEveryone`, `durationMinutes`, `deadline`, `status 'draft' \| 'opened'`, `createdAt`, `openedAt`, `closesAt` | teacher | teachers; once opened, the members it is for | [deliverables.md](deliverables.md) |
+| generated id | `title`, `courseSlug`, `role 'homework' \| 'exam'`, `kind 'text' \| 'repo' \| 'docLink' \| 'photos'`, `guideUrl`, `instructions`, `questions[]` of two shapes, `{id, type 'written', text, maxChars \| null, points}` and `{id, type 'choice', bankQuestionId, prompt {en, es}, options[] {id, text {en, es}}, points}` (no `type` means written), `maxScore`, `assignedUids[]`, `forEveryone`, `durationMinutes`, `deadline`, `status 'draft' \| 'opened'`, `createdAt`, `openedAt`, `closesAt` | teacher | teachers; once opened, the members it is for | [deliverables.md](deliverables.md) |
 
 ### deliverables/{id}/private/answerKey
 
@@ -175,11 +177,17 @@ The texts are frozen in the row, so a replay stays exact after the bank is edite
 |---|---|---|---|
 | (`id`, the literal `answerKey`) | `correctOptionIds {questionId: optionId}` | the teacher's browser, in the batch that opens the deliverable; exists only when it has multiple choice questions | teachers; a student it is for, once `closesAt` has passed and their review exists |
 
+### deliverables/{id}/private/gradingGuide
+
+| Key | Fields | Written by | Read by |
+|---|---|---|---|
+| (`id`, the literal `gradingGuide`) | `rubric`, `referenceText` | the teacher's browser, with the draft, when it opens the deliverable and from the opened page; `create-deliverable.js`; exists only for a photo deliverable | teachers, never a student |
+
 ### deliverables/{id}/submissions/{uid}
 
 | Key | Fields | Written by | Read by |
 |---|---|---|---|
-| (`id`, `uid`) | `displayName`, `email`, `answers {questionId: text}`, `choices {questionId: optionId}`, `url`, `typing {…} \| null`, `firstSavedAt`, `savedAt` | student while the deliverable is opened and is for them; deleted only by a teacher | its owner, teachers |
+| (`id`, `uid`) | `displayName`, `email`, `answers {questionId: text}`, `choices {questionId: optionId}`, `url`, `typing {…} \| null`, `photos[] {id, name, sizeBytes, uploadedAtMs}`, `driveFolderId`, `firstSavedAt`, `savedAt` | student while the deliverable is opened and is for them, except `photos` and `driveFolderId`, which only the upload route writes (photo deliverables); deleted only by a teacher | its owner, teachers |
 
 ### deliverables/{id}/reviews/{uid}
 

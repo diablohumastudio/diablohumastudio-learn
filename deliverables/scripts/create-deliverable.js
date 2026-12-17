@@ -12,7 +12,7 @@
        "title": "Lección · Game Syncs",
        "courseSlug": "wwise-unreal",
        "role": "exam",                       "homework" | "exam"; dónde se lista
-       "kind": "text",                       "text" | "repo" | "docLink"; qué entrega el estudiante
+       "kind": "text",                       "text" | "repo" | "docLink" | "photos"; qué entrega el estudiante
        "guideUrl": "",                       enlace a la guía, o vacío
        "instructions": "",                   texto sobre el formulario, o vacío; una línea que solo tenga
                                              ![descripción](ruta/figura.svg), con la ruta relativa a
@@ -22,7 +22,11 @@
          { "bankQuestionId": "x-wu-001", "points": 1 }           de opción múltiple: una pregunta activa
        ],                                    del banco, de práctica o solo de examen; sus cuatro opciones
                                              se sacan del banco al abrir la entrega
-       "maxScore": 10,                       solo kinds de enlace; en texto es la suma de los puntos
+       "maxScore": 10,                       kinds de enlace y de fotos; en texto es la suma de los puntos
+       "rubric": "",                         solo kind photos: los criterios y cuánto vale cada uno
+       "referenceText": "",                  solo kind photos: lo que dice una entrega completa, o vacío
+       "referenceFile": "resumen.md",        en lugar de referenceText: un archivo de texto, con la ruta
+                                             relativa a este JSON, cuyo contenido es el texto de referencia
        "durationMinutes": 30,                rol exam: minutos desde que se abre
        "deadline": "2026-11-15T23:59",       rol homework: cierre en hora local, o null
        "assignedUids": []                    vacío: para todos los inscritos en el curso
@@ -42,7 +46,7 @@ const { cert, initializeApp } = projectRequire('firebase-admin/app');
 const { FieldValue, Timestamp, getFirestore } = projectRequire('firebase-admin/firestore');
 
 const ROLES = ['homework', 'exam'];
-const KINDS = ['text', 'repo', 'docLink'];
+const KINDS = ['text', 'repo', 'docLink', 'photos'];
 const DEFAULT_MAX_SCORE = 10;
 const DEFAULT_QUESTION_POINTS = 1;
 const DEFAULT_DURATION_MINUTES = 90;
@@ -196,6 +200,18 @@ async function withUploadedImages(text, localImages) {
   return lines.join('\n');
 }
 
+/* Con qué se califican las fotos (private/gradingGuide): los estudiantes no lo leen nunca. Null en
+   los demás tipos. */
+function gradingGuideOf(input, baseDir) {
+  if (input.kind !== 'photos') return null;
+  const referenceFile = textOf(input.referenceFile);
+  if (referenceFile === '') return { rubric: textOf(input.rubric), referenceText: textOf(input.referenceText) };
+  if (textOf(input.referenceText) !== '') fail('Usa referenceText o referenceFile, no los dos.');
+  const referencePath = path.resolve(baseDir, referenceFile);
+  if (!fs.existsSync(referencePath)) fail(`No existe el archivo de referencia: ${referencePath}`);
+  return { rubric: textOf(input.rubric), referenceText: fs.readFileSync(referencePath, 'utf8').trim() };
+}
+
 function deadlineOf(input) {
   if (input.role !== 'homework' || input.deadline === undefined || input.deadline === null) return null;
   const ms = new Date(input.deadline).getTime();
@@ -241,7 +257,9 @@ function documentOf(input) {
 (async () => {
   const input = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
   const document = documentOf(input);
-  const localImages = localImagesOf(document.instructions, path.dirname(path.resolve(jsonPath)));
+  const jsonDir = path.dirname(path.resolve(jsonPath));
+  const gradingGuide = gradingGuideOf(input, jsonDir);
+  const localImages = localImagesOf(document.instructions, jsonDir);
   console.log(`${document.role === 'exam' ? 'Lección' : 'Deber'} de entrega «${document.title}» · ${document.courseSlug} · ${document.kind}`);
   document.questions.forEach((question, index) => {
     const shown = question.type === 'choice' ? `[opción múltiple · pregunta ${question.bankQuestionId} del banco]` : question.text;
@@ -249,6 +267,9 @@ function documentOf(input) {
   });
   console.log(`  Nota máxima ${document.maxScore}${document.role === 'exam' ? ` · ${document.durationMinutes} minutos` : ''}`);
   localImages.forEach((localImage) => console.log(`  Imagen por subir: ${localImage.filePath}`));
+  if (gradingGuide) {
+    console.log(`  Rúbrica: ${gradingGuide.rubric.length} caracteres · Texto de referencia: ${gradingGuide.referenceText.length} caracteres`);
+  }
   if (dryRun) {
     console.log('[dry-run] No se escribió ni se subió nada.');
     process.exit(0);
@@ -257,7 +278,11 @@ function documentOf(input) {
   const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT.replace(/\r?\n/g, '\\n'));
   const db = getFirestore(initializeApp({ credential: cert(serviceAccount) }));
   await fillBankPrompts(db, document.questions);
-  const created = await db.collection('deliverables').add(document);
+  const created = db.collection('deliverables').doc();
+  const batch = db.batch();
+  batch.set(created, document);
+  if (gradingGuide) batch.set(created.collection('private').doc('gradingGuide'), gradingGuide);
+  await batch.commit();
   console.log(`Borrador creado: deliverables/${created.id} → /teacher/deliverable/${created.id}`);
   process.exit(0);
 })().catch((error) => {

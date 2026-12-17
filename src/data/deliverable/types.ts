@@ -3,9 +3,10 @@ import { isAssignedTo } from '../course/assignment';
 import { SUBMIT_GRACE_MS } from '../exam/types';
 
 /* A deliverable is a homework or an exam the student hands in as something other than multiple
-   choice: text written on the platform, a link to a repository, or a link to a document. Shared
-   by the browser and the scripts' documentation, so it holds no Firebase types: every moment is
-   a number of milliseconds since the epoch. See docs/deliverables.md. */
+   choice: text written on the platform, a link to a repository, a link to a document, or photos
+   of work done by hand. Shared by the browser, the API routes and the scripts' documentation, so
+   it holds no Firebase types: every moment is a number of milliseconds since the epoch. See
+   docs/deliverables.md. */
 
 export const DELIVERABLES_COLLECTION: string = 'deliverables';
 export const SUBMISSIONS_SUBCOLLECTION: string = 'submissions';
@@ -13,13 +14,17 @@ export const REVIEWS_SUBCOLLECTION: string = 'reviews';
 /** What a student must not read while the deliverable runs: the rules keep it for teachers. */
 export const PRIVATE_SUBCOLLECTION: string = 'private';
 export const ANSWER_KEY_DOC_ID: string = 'answerKey';
+/** What the photos of a deliverable are graded against. Teachers only, also once it is over. */
+export const GRADING_GUIDE_DOC_ID: string = 'gradingGuide';
+/** What the AI proposes for each submission of a photo deliverable. Teachers only. */
+export const PROPOSALS_SUBCOLLECTION: string = 'proposals';
 
 /** Where a deliverable is listed and graded: with the specific homeworks or with the exams. */
 export const DELIVERABLE_ROLES = ['homework', 'exam'] as const;
 export type DeliverableRole = (typeof DELIVERABLE_ROLES)[number];
 
 /** What the student hands in. */
-export const DELIVERABLE_KINDS = ['text', 'repo', 'docLink'] as const;
+export const DELIVERABLE_KINDS = ['text', 'repo', 'docLink', 'photos'] as const;
 export type DeliverableKind = (typeof DELIVERABLE_KINDS)[number];
 
 export type DeliverableStatus = 'draft' | 'opened';
@@ -92,6 +97,15 @@ export type DeliverableQuestion = WrittenQuestion | ChoiceQuestion;
     `private/answerKey`, because every student the deliverable is for reads the deliverable itself. */
 export type AnswerKey = Record<string, string>;
 
+/** What the submissions of a photo deliverable are graded against. It lives apart from the
+    deliverable, in `private/gradingGuide`, for the same reason as the key. */
+export type GradingGuide = {
+  /** The criteria and what each one is worth, in the teacher's words. */
+  rubric: string;
+  /** What a full submission says: the text the students had to copy by hand, for instance. Empty for none. */
+  referenceText: string;
+};
+
 /** What a teacher sets. */
 export type DeliverableSettings = {
   title: string;
@@ -104,7 +118,7 @@ export type DeliverableSettings = {
   instructions: string;
   /** Only for `kind === 'text'`; empty otherwise. */
   questions: DeliverableQuestion[];
-  /** For text, the sum of the questions' points; for a link, what the form says. */
+  /** For text, the sum of the questions' points; for a link or photos, what the form says. */
   maxScore: number;
   /** Exam role: Open fixes the close this many minutes ahead. */
   durationMinutes: number;
@@ -158,6 +172,16 @@ export type TypingSignals = {
   maxCharsPerMinute: number;
 };
 
+/** One photo of a submission, stored as a file in the teacher's Google Drive (src/lib/drive.ts). */
+export type SubmissionPhoto = {
+  /** The id of the file in Drive. Permanent: what a proposal read in each photo is keyed by it. */
+  id: string;
+  name: string;
+  sizeBytes: number;
+  /** The server's clock when the photo arrived. */
+  uploadedAtMs: number;
+};
+
 export type Submission = {
   uid: string;
   displayName: string;
@@ -166,6 +190,10 @@ export type Submission = {
   choices: SubmissionChoices;
   url: string;
   typing: TypingSignals | null;
+  /** Photo deliverables only, in the order they arrived. The server alone writes them. */
+  photos: SubmissionPhoto[];
+  /** The student's folder in the teacher's Drive; empty until their first photo. */
+  driveFolderId: string;
   firstSavedAtMs: number | null;
   /** The server's clock at the last save: what says whether it came late. */
   savedAtMs: number | null;
@@ -188,6 +216,10 @@ export type Review = {
   reviewedAtMs: number | null;
   reviewedBy: string;
 };
+
+export function emptyGradingGuide(): GradingGuide {
+  return { rubric: '', referenceText: '' };
+}
 
 export function emptyTypingSignals(): TypingSignals {
   return {
@@ -280,7 +312,7 @@ export function isRepoUrl(value: string): boolean {
   return url.pathname.split('/').filter(Boolean).length >= REPO_PATH_MIN_SEGMENTS;
 }
 
-/** What the student's link must be, by kind; text deliverables have no link. */
+/** What the student's link must be, by kind; text and photo deliverables have no link. */
 export function isValidSubmissionUrl(kind: DeliverableKind, value: string): boolean {
   if (kind === 'repo') return isRepoUrl(value);
   if (kind === 'docLink') return isHttpUrl(value);
@@ -296,6 +328,7 @@ export function hasContent(submission: Submission): boolean {
   return (
     submission.url !== '' ||
     Object.values(submission.answers).some((answer) => answer.trim() !== '') ||
-    Object.keys(submission.choices).length > 0
+    Object.keys(submission.choices).length > 0 ||
+    submission.photos.length > 0
   );
 }

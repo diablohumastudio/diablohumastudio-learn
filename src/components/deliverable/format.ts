@@ -24,6 +24,7 @@ export function roleSectionText(role: DeliverableRole, t: DeliverableTexts): str
 
 export function kindText(kind: DeliverableKind, t: DeliverableTexts): string {
   if (kind === 'repo') return t.kindRepo;
+  if (kind === 'photos') return t.kindPhotos;
   return kind === 'docLink' ? t.kindDocLink : t.kindText;
 }
 

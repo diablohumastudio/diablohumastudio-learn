@@ -1,0 +1,43 @@
+/* What a photo deliverable is graded against: two long texts, in the draft form and, folded, on
+   the page of an opened deliverable. */
+.wrap {
+  composes: card from '../learn/ui.module.css';
+}
+
+.summary {
+  composes: eyebrow from '../learn/ui.module.css';
+  cursor: pointer;
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  margin-top: 18px;
+}
+
+.rubric {
+  composes: input from '../learn/ui.module.css';
+  min-height: 140px;
+  resize: vertical;
+  line-height: 1.45;
+}
+
+/* Often a whole document pasted in: taller than the rubric. */
+.referenceText {
+  composes: input from '../learn/ui.module.css';
+  min-height: 220px;
+  resize: vertical;
+  line-height: 1.45;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.save {
+  composes: btn from '../learn/ui.module.css';
+}

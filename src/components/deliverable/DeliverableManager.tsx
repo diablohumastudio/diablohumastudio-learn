@@ -36,6 +36,7 @@ import type {
   DeliverableQuestion,
   DeliverableRole,
   DeliverableSettings,
+  GradingGuide,
   QuestionComments,
   QuestionScores,
   Review,
@@ -85,6 +86,7 @@ import {
 } from './deliverables';
 import { fromDateTimeLocal, kindText, roleText, toDateTimeLocal } from './format';
 import type { DeliverableTexts } from './format';
+import GradingGuideEditor, { GradingGuideFields, useStoredGradingGuide } from './GradingGuideEditor';
 import ImageUploadButton from './ImageUploadButton';
 import TextWithImages from './TextWithImages';
 import TypingSignalsView, { hasSuspiciousSignals } from './TypingSignalsView';
@@ -122,6 +124,9 @@ type Draft = {
   guideUrl: string;
   instructions: string;
   questions: QuestionDraft[];
+  /** Photo deliverables: what they are graded against, saved apart from the deliverable. */
+  rubric: string;
+  referenceText: string;
   maxScore: string;
   durationMinutes: string;
   /** `datetime-local` value; empty until the teacher picks one. */
@@ -178,6 +183,8 @@ function draftOf(deliverable: Deliverable | null, role: DeliverableRole): Draft 
       guideUrl: '',
       instructions: '',
       questions: [newWrittenDraft()],
+      rubric: '',
+      referenceText: '',
       maxScore: String(DEFAULT_MAX_SCORE),
       durationMinutes: String(DEFAULT_DURATION_MINUTES),
       deadline: '',
@@ -193,6 +200,9 @@ function draftOf(deliverable: Deliverable | null, role: DeliverableRole): Draft 
     guideUrl: deliverable.guideUrl,
     instructions: deliverable.instructions,
     questions: deliverable.questions.length > 0 ? deliverable.questions.map(questionDraftOf) : [newWrittenDraft()],
+    // The guide is not in the deliverable: the form fills these two in when it arrives.
+    rubric: '',
+    referenceText: '',
     maxScore: String(deliverable.maxScore),
     durationMinutes: String(deliverable.durationMinutes),
     deadline: deliverable.deadlineMs === null ? '' : toDateTimeLocal(deliverable.deadlineMs),
@@ -294,6 +304,11 @@ function validateDraft(draft: Draft, forOpen: boolean, t: DeliverableTexts): Dra
       assignedUids: draft.everyone ? [] : draft.assignedUids,
     },
   };
+}
+
+/** What a photo deliverable is graded against, as the form has it; null for the other kinds. */
+function gradingGuideOfDraft(draft: Draft): GradingGuide | null {
+  return draft.kind === 'photos' ? { rubric: draft.rubric.trim(), referenceText: draft.referenceText.trim() } : null;
 }
 
 /** Where Open will put the close: minutes from now for an exam, the chosen moment for a homework. */
@@ -442,6 +457,15 @@ function DraftForm({ deliverable, role, onDeleted, onCreated }: DraftFormProps) 
   const bankQuestions = [...(bank.status === 'ready' ? bank.questions : []), ...(examOnlyBank.status === 'ready' ? examOnlyBank.questions : [])];
   const activeBankQuestions = [...activeQuestions(bank), ...activeQuestions(examOnlyBank)];
   const usedBankQuestionIds = draft.questions.filter(isChoiceDraft).map((question) => question.bankQuestionId);
+  // Only a draft saved as a photo deliverable has a guide to read.
+  const storedGradingGuide = useStoredGradingGuide(deliverable?.kind === 'photos' ? deliverable.id : null);
+  const isGradingGuideLoading = storedGradingGuide === undefined;
+
+  // The guide arrives after the form does. Saving before it did would overwrite it with nothing,
+  // so the buttons wait for it.
+  useEffect(() => {
+    if (storedGradingGuide) setDraft((current) => ({ ...current, ...storedGradingGuide }));
+  }, [storedGradingGuide]);
 
   /** `after` leaves this screen with the action's result; without it the screen stays and says saved. */
   async function run<T>(action: () => Promise<T>, after: ((result: T) => void) | null) {
@@ -467,8 +491,9 @@ function DraftForm({ deliverable, role, onDeleted, onCreated }: DraftFormProps) 
       setMessage(validation.message);
       return;
     }
-    if (deliverable) void run(() => updateDeliverable(deliverable.id, validation.settings), null);
-    else void run(() => createDeliverable(validation.settings), onCreated);
+    const gradingGuide = gradingGuideOfDraft(draft);
+    if (deliverable) void run(() => updateDeliverable(deliverable.id, validation.settings, gradingGuide), null);
+    else void run(() => createDeliverable(validation.settings, gradingGuide), onCreated);
   }
 
   function refuseToOpen(reason: string) {
@@ -495,7 +520,8 @@ function DraftForm({ deliverable, role, onDeleted, onCreated }: DraftFormProps) 
       return;
     }
     const settings: DeliverableSettings = { ...validation.settings, questions: frozen.questions };
-    void run(() => openDeliverable(draftDeliverable.id, settings, frozen.answerKey, closesAtOf(settings)), null);
+    const extras = { answerKey: frozen.answerKey, gradingGuide: gradingGuideOfDraft(draft) };
+    void run(() => openDeliverable(draftDeliverable.id, settings, extras, closesAtOf(settings)), null);
   }
 
   /* The upload ends after an unknown while: the line goes onto the text as it is then, not as
@@ -651,6 +677,14 @@ function DraftForm({ deliverable, role, onDeleted, onCreated }: DraftFormProps) 
           </div>
         )}
 
+        {draft.kind === 'photos' && (
+          <GradingGuideFields
+            gradingGuide={{ rubric: draft.rubric, referenceText: draft.referenceText }}
+            disabled={isGradingGuideLoading}
+            onChange={(gradingGuide) => setDraft({ ...draft, ...gradingGuide })}
+          />
+        )}
+
         <div className={s.numbers}>
           {draft.kind !== 'text' && (
             <label className={ui.field}>
@@ -706,18 +740,23 @@ function DraftForm({ deliverable, role, onDeleted, onCreated }: DraftFormProps) 
             message={t.confirmDelete}
             confirmLabel={t.confirmDeleteButton}
             busy={busy}
-            onConfirm={() => void run(() => deleteDeliverable(deliverable.id, hasChoiceQuestions(deliverable.questions)), onDeleted)}
+            onConfirm={() => void run(() => deleteDeliverable(deliverable), onDeleted)}
             onCancel={() => setConfirming(null)}
           />
         )}
         {confirming === null && (
           <div className={s.actions}>
-            <button type="submit" className={deliverable ? s.secondary : s.primary} disabled={busy}>
+            <button type="submit" className={deliverable ? s.secondary : s.primary} disabled={busy || isGradingGuideLoading}>
               {busy ? t.saving : t.save}
             </button>
             {deliverable && (
               <>
-                <button type="button" className={s.primary} onClick={() => setConfirming('open')} disabled={busy}>
+                <button
+                  type="button"
+                  className={s.primary}
+                  onClick={() => setConfirming('open')}
+                  disabled={busy || isGradingGuideLoading}
+                >
                   {t.open}
                 </button>
                 <button type="button" className={s.delete} onClick={() => setConfirming('delete')} disabled={busy}>
@@ -1247,7 +1286,7 @@ function OpenedDeliverable({ deliverable, reviewUid, onOpenSubmission, onCloseSu
           message={t.confirmDelete}
           confirmLabel={t.confirmDeleteButton}
           busy={busy}
-          onConfirm={() => void run(() => deleteDeliverable(deliverable.id, hasChoiceQuestions(deliverable.questions)), onDeleted)}
+          onConfirm={() => void run(() => deleteDeliverable(deliverable), onDeleted)}
           onCancel={() => setConfirming(null)}
         />
       )}
@@ -1275,6 +1314,8 @@ function OpenedDeliverable({ deliverable, reviewUid, onOpenSubmission, onCloseSu
           </button>
         </div>
       )}
+
+      {deliverable.kind === 'photos' && <GradingGuideEditor deliverableId={deliverable.id} />}
 
       <div className={s.card}>
         {roster.length === 0 ? (

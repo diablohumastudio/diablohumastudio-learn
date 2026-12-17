@@ -1,6 +1,5 @@
 import {
   Timestamp,
-  addDoc,
   collection,
   deleteDoc,
   doc,
@@ -22,9 +21,12 @@ import {
   DEFAULT_MAX_SCORE,
   DEFAULT_QUESTION_POINTS,
   DELIVERABLES_COLLECTION,
+  GRADING_GUIDE_DOC_ID,
   PRIVATE_SUBCOLLECTION,
+  PROPOSALS_SUBCOLLECTION,
   REVIEWS_SUBCOLLECTION,
   SUBMISSIONS_SUBCOLLECTION,
+  emptyGradingGuide,
   emptyTypingSignals,
   isDeliverableKind,
   isDeliverableRole,
@@ -37,12 +39,14 @@ import type {
   Deliverable,
   DeliverableQuestion,
   DeliverableSettings,
+  GradingGuide,
   QuestionComments,
   QuestionScores,
   Review,
   Submission,
   SubmissionAnswers,
   SubmissionChoices,
+  SubmissionPhoto,
   TypingJump,
   TypingSample,
   TypingSignals,
@@ -55,7 +59,9 @@ import { subscribeAssignedTo } from '../course/assignedQuery';
    deliverables/{id}                   settings, status, openedAt, closesAt; teachers write it all
    deliverables/{id}/private/answerKey the correct option of each choice question; teachers write it,
                                        and a student reads it once the deliverable is over and reviewed
-   deliverables/{id}/submissions/{uid} what the student saved, stamped by the server; the owner writes
+   deliverables/{id}/private/gradingGuide  rubric and reference text of a photo deliverable; teachers only
+   deliverables/{id}/submissions/{uid} what the student saved, stamped by the server; the owner writes,
+                                       except the photos, which only the upload route writes
    deliverables/{id}/reviews/{uid}     score and comment, written by a teacher, read by the owner */
 
 function millisOf(value: unknown): number | null {
@@ -183,6 +189,18 @@ function toTypingSignals(value: unknown): TypingSignals | null {
   };
 }
 
+function toPhotos(value: unknown): SubmissionPhoto[] {
+  const stored: unknown[] = Array.isArray(value) ? value : [];
+  return stored
+    .filter((photo): photo is DocumentData => typeof photo === 'object' && photo !== null && typeof (photo as DocumentData).id === 'string')
+    .map((photo) => ({
+      id: photo.id,
+      name: typeof photo.name === 'string' ? photo.name : '',
+      sizeBytes: Number(photo.sizeBytes) || 0,
+      uploadedAtMs: Number(photo.uploadedAtMs) || 0,
+    }));
+}
+
 function toSubmission(uid: string, data: DocumentData): Submission {
   return {
     uid,
@@ -192,6 +210,8 @@ function toSubmission(uid: string, data: DocumentData): Submission {
     choices: toTextByQuestion(data.choices),
     url: typeof data.url === 'string' ? data.url : '',
     typing: toTypingSignals(data.typing),
+    photos: toPhotos(data.photos),
+    driveFolderId: typeof data.driveFolderId === 'string' ? data.driveFolderId : '',
     firstSavedAtMs: millisOf(data.firstSavedAt),
     savedAtMs: millisOf(data.savedAt),
   };
@@ -246,6 +266,10 @@ function reviewRef(deliverableId: string, uid: string) {
 
 function answerKeyRef(deliverableId: string) {
   return doc(deliverableRef(deliverableId), PRIVATE_SUBCOLLECTION, ANSWER_KEY_DOC_ID);
+}
+
+function gradingGuideRef(deliverableId: string) {
+  return doc(deliverableRef(deliverableId), PRIVATE_SUBCOLLECTION, GRADING_GUIDE_DOC_ID);
 }
 
 /** Firestore refuses `undefined` and a `deadline` of null is a value; the form always sends every field. */
@@ -307,18 +331,28 @@ export function subscribeDeliverable(
   );
 }
 
-/** Returns the new deliverable's id: the teacher is taken to its own page. */
-export async function createDeliverable(settings: DeliverableSettings): Promise<string> {
-  const created = await addDoc(collection(getFirestoreDb(), DELIVERABLES_COLLECTION), {
-    ...toStoredSettings(settings),
-    status: 'draft',
-    createdAt: serverTimestamp(),
-  });
+/** Returns the new deliverable's id: the teacher is taken to its own page. `gradingGuide` is what
+    a photo deliverable is graded against, saved in the same write; null for the other kinds. */
+export async function createDeliverable(settings: DeliverableSettings, gradingGuide: GradingGuide | null): Promise<string> {
+  const created = doc(collection(getFirestoreDb(), DELIVERABLES_COLLECTION));
+  const batch = writeBatch(getFirestoreDb());
+  batch.set(created, { ...toStoredSettings(settings), status: 'draft', createdAt: serverTimestamp() });
+  if (gradingGuide) batch.set(gradingGuideRef(created.id), gradingGuide);
+  await batch.commit();
   return created.id;
 }
 
-export async function updateDeliverable(deliverableId: string, settings: DeliverableSettings): Promise<void> {
-  await updateDoc(deliverableRef(deliverableId), toStoredSettings(settings));
+/** A guide saved while the draft was a photo deliverable stays if its kind changes: nobody reads
+    it then, and it goes with the deliverable. */
+export async function updateDeliverable(
+  deliverableId: string,
+  settings: DeliverableSettings,
+  gradingGuide: GradingGuide | null
+): Promise<void> {
+  const batch = writeBatch(getFirestoreDb());
+  batch.update(deliverableRef(deliverableId), toStoredSettings(settings));
+  if (gradingGuide) batch.set(gradingGuideRef(deliverableId), gradingGuide);
+  await batch.commit();
 }
 
 /** Whether Firestore refused a write: the published rules are older than the repository's, or the
@@ -327,32 +361,44 @@ export function isPermissionDenied(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'permission-denied';
 }
 
-/** The deliverable with every submission, every review and the answer key under it: nothing of it
-    is left behind. What hangs under it goes first, in one batch, and the deliverable itself only
-    once the server accepted that: the SDK applies a write locally before the server answers, so
-    deleting the document first would make it vanish from every list and come back if the rules
-    refused the rest. The rules let a teacher delete a submission for this alone. A deliverable
-    without choice questions never had a key, and is deleted without touching that path, so it
-    does not depend on the rules that name it being published. */
-export async function deleteDeliverable(deliverableId: string, hasAnswerKey: boolean): Promise<void> {
-  const [submissions, reviews] = await Promise.all([
-    getDocs(collection(deliverableRef(deliverableId), SUBMISSIONS_SUBCOLLECTION)),
-    getDocs(collection(deliverableRef(deliverableId), REVIEWS_SUBCOLLECTION)),
-  ]);
-  const batch = writeBatch(getFirestoreDb());
-  for (const item of [...submissions.docs, ...reviews.docs]) batch.delete(item.ref);
-  if (hasAnswerKey) batch.delete(answerKeyRef(deliverableId));
-  await batch.commit();
-  await deleteDoc(deliverableRef(deliverableId));
+/** The subcollections whose documents go with a deliverable. Only a photo deliverable has
+    proposals, and listing them needs the rules that name them to be published: the other kinds
+    are deleted without touching that path. */
+function subcollectionsOf(deliverable: Deliverable): string[] {
+  const sharedByEveryKind = [SUBMISSIONS_SUBCOLLECTION, REVIEWS_SUBCOLLECTION, PRIVATE_SUBCOLLECTION];
+  return deliverable.kind === 'photos' ? [...sharedByEveryKind, PROPOSALS_SUBCOLLECTION] : sharedByEveryKind;
 }
 
-/** Opens for every student at once, with the settings as they are on screen and the key of the
-    choice questions, if it has any, in one write: an opened deliverable never lacks its key.
-    `closesAtMs` is the teacher's clock, which the rules then enforce. */
+/** The deliverable with every submission, every review, every proposal and whatever it keeps in
+    private (the answer key, the grading guide): nothing of it is left behind in Firestore. The
+    photos of a photo deliverable are files in the teacher's Drive and stay there. What hangs under the
+    deliverable goes first, in one batch, and the deliverable itself only once the server accepted
+    that: the SDK applies a write locally before the server answers, so deleting the document first
+    would make it vanish from every list and come back if the rules refused the rest. The rules
+    let a teacher delete a submission for this alone. */
+export async function deleteDeliverable(deliverable: Deliverable): Promise<void> {
+  const snapshots = await Promise.all(
+    subcollectionsOf(deliverable).map((subcollection) => getDocs(collection(deliverableRef(deliverable.id), subcollection)))
+  );
+  const batch = writeBatch(getFirestoreDb());
+  for (const snapshot of snapshots) {
+    for (const item of snapshot.docs) batch.delete(item.ref);
+  }
+  await batch.commit();
+  await deleteDoc(deliverableRef(deliverable.id));
+}
+
+/** What opening writes besides the settings: the key of the choice questions, empty when there
+    are none, and the grading guide of a photo deliverable, null for the other kinds. */
+export type OpeningExtras = { answerKey: AnswerKey; gradingGuide: GradingGuide | null };
+
+/** Opens for every student at once, with the settings as they are on screen and what goes with
+    them, in one write: an opened deliverable never lacks its key. `closesAtMs` is the teacher's
+    clock, which the rules then enforce. */
 export async function openDeliverable(
   deliverableId: string,
   settings: DeliverableSettings,
-  answerKey: AnswerKey,
+  extras: OpeningExtras,
   closesAtMs: number
 ): Promise<void> {
   const batch = writeBatch(getFirestoreDb());
@@ -362,8 +408,25 @@ export async function openDeliverable(
     openedAt: serverTimestamp(),
     closesAt: Timestamp.fromMillis(closesAtMs),
   });
-  if (Object.keys(answerKey).length > 0) batch.set(answerKeyRef(deliverableId), { correctOptionIds: answerKey });
+  if (Object.keys(extras.answerKey).length > 0) batch.set(answerKeyRef(deliverableId), { correctOptionIds: extras.answerKey });
+  if (extras.gradingGuide) batch.set(gradingGuideRef(deliverableId), extras.gradingGuide);
   await batch.commit();
+}
+
+/** Teacher only: what a photo deliverable is graded against; empty while nothing was saved. */
+export async function fetchGradingGuide(deliverableId: string): Promise<GradingGuide> {
+  const snapshot = await getDoc(gradingGuideRef(deliverableId));
+  const stored: DocumentData = snapshot.data() ?? {};
+  return {
+    ...emptyGradingGuide(),
+    ...(typeof stored.rubric === 'string' ? { rubric: stored.rubric } : {}),
+    ...(typeof stored.referenceText === 'string' ? { referenceText: stored.referenceText } : {}),
+  };
+}
+
+/** Teacher only, at any moment: the guide may be corrected once the deliverable is opened. */
+export async function saveGradingGuide(deliverableId: string, gradingGuide: GradingGuide): Promise<void> {
+  await setDoc(gradingGuideRef(deliverableId), gradingGuide);
 }
 
 /** The correct option of each choice question, or null when there is none to read: the rules

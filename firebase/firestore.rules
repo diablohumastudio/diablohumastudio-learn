@@ -149,9 +149,9 @@ service cloud.firestore {
     }
 
     // Deliverables (docs/deliverables.md): homeworks and exams handed in as answers given on the
-    // platform (written, or picked among options) or as a link. Teachers manage them from the
-    // browser; the students it is for read it once opened and write their own submission, which
-    // the server stamps.
+    // platform (written, or picked among options), as a link, or as photos of work done by hand.
+    // Teachers manage them from the browser; the students it is for read it once opened and write
+    // their own submission, which the server stamps. The photos go through an API route.
     function canSubmit(deliverableId) {
       return get(/databases/$(database)/documents/deliverables/$(deliverableId)).data.status == 'opened'
         && isAssignedTo(get(/databases/$(database)/documents/deliverables/$(deliverableId)).data);
@@ -173,11 +173,13 @@ service cloud.firestore {
       allow read: if isTeacher() || (resource.data.status == 'opened' && isAssignedTo(resource.data));
       allow write: if isTeacher();
 
-      // The correct option of each multiple choice question. It lives apart because every student
-      // the deliverable is for reads the deliverable itself. A teacher's browser writes it when it
-      // opens the deliverable, and reads it to review.
+      // What a student must not read from the deliverable itself, which every student it is for
+      // reads. `answerKey`: the correct option of each multiple choice question; a teacher's
+      // browser writes it when it opens the deliverable and reads it to review, and it is the
+      // only document here that is ever released to a student. `gradingGuide`: the rubric and the
+      // reference text of a photo deliverable, which stay with the teachers for good.
       match /private/{document} {
-        allow read: if isTeacher() || canSeeAnswerKey(deliverableId);
+        allow read: if isTeacher() || (document == 'answerKey' && canSeeAnswerKey(deliverableId));
         allow write: if isTeacher();
       }
 
@@ -185,16 +187,36 @@ service cloud.firestore {
       // close shows as late however the device clock was set; `firstSavedAt` never changes.
       // Only a teacher deletes one, and the browser does so only with the whole deliverable.
       match /submissions/{uid} {
+        // The photos of a photo deliverable and the student's folder in the teacher's Drive are
+        // written by the upload route alone (src/pages/api/deliverable/photo.ts, admin SDK). A
+        // student's own write must leave them as they are: nobody lists a file the route did not
+        // store, or hides one it did.
+        function keepsWhatTheServerWrote() {
+          return request.resource.data.get('photos', null) == resource.data.get('photos', null)
+            && request.resource.data.get('driveFolderId', null) == resource.data.get('driveFolderId', null);
+        }
+
         allow read: if isOwner(uid) || isTeacher();
         allow create: if isOwner(uid)
           && canSubmit(deliverableId)
           && request.resource.data.savedAt == request.time
-          && request.resource.data.firstSavedAt == request.time;
+          && request.resource.data.firstSavedAt == request.time
+          && !request.resource.data.keys().hasAny(['photos', 'driveFolderId']);
         allow update: if isOwner(uid)
           && canSubmit(deliverableId)
           && request.resource.data.savedAt == request.time
-          && request.resource.data.firstSavedAt == resource.data.firstSavedAt;
+          && request.resource.data.firstSavedAt == resource.data.firstSavedAt
+          && keepsWhatTheServerWrote();
         allow delete: if isTeacher();
+      }
+
+      // What the AI proposes for a submission of a photo deliverable: what it read in each photo,
+      // a score and its reasons. A proposal and never a grade: a student only ever reads the
+      // review a teacher saved. Written by the scripts and the API routes (admin SDK); a
+      // teacher's browser reads them and deletes them along with the deliverable.
+      match /proposals/{uid} {
+        allow read, delete: if isTeacher();
+        allow create, update: if false;
       }
 
       // Score and comment, written by a teacher; the student reads their own as soon as it exists.
